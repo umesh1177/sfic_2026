@@ -80,6 +80,7 @@ apiRouter.get('/map/nearby', MapController.getNearby);
 apiRouter.get('/drives', softAuthenticate, DrivesController.getDrives);
 apiRouter.get('/drives/my-registrations', authenticate, DrivesController.getMyRegistrations);
 apiRouter.get('/drives/:id', softAuthenticate, DrivesController.getDriveById);
+apiRouter.delete('/drives/:id', softAuthenticate, WardOfficerController.deleteDrive);
 apiRouter.get('/drives/:id/questions', softAuthenticate, DrivesController.getDriveQuestions);
 apiRouter.post('/drives/:id/register', softAuthenticate, DrivesController.registerForDrive);
 apiRouter.delete('/drives/:id/register', softAuthenticate, DrivesController.cancelRegistration);
@@ -242,6 +243,7 @@ apiRouter.post('/ward/approvals/:id/review', softAuthenticate, WardOfficerContro
 apiRouter.get('/ward/completed-drives', softAuthenticate, WardOfficerController.getCompletedDrives);
 apiRouter.post('/ward/drives/:id/publish-completion', softAuthenticate, WardOfficerController.publishDriveCompletion);
 apiRouter.delete('/ward/drives/:id', softAuthenticate, WardOfficerController.deleteDrive);
+apiRouter.delete('/ward/organization-drives/:id', softAuthenticate, WardOfficerController.deleteDrive);
 apiRouter.delete('/ward/drives-seed/clean-all', softAuthenticate, WardOfficerController.cleanSeedDrives);
 apiRouter.get('/ward/organization-drives', softAuthenticate, WardOfficerController.getOrganizationDrives);
 apiRouter.post('/ward/organization-drives/:id/evidence/verify-all', softAuthenticate, WardOfficerController.verifyAllDriveEvidence);
@@ -251,6 +253,7 @@ apiRouter.post('/ward/organization-drives/:id/certificates', softAuthenticate, W
 apiRouter.get('/ward/organization-drives/:id/certificates', softAuthenticate, WardOfficerController.getDriveCertificates);
 apiRouter.get('/certificates/my', softAuthenticate, WardOfficerController.getMyCertificates);
 apiRouter.get('/certificates/verify/:code', WardOfficerController.verifyCertificate);
+apiRouter.get('/verify/:code', WardOfficerController.verifyCertificate);
 apiRouter.get('/ward/community-problems', softAuthenticate, WardOfficerController.getCommunityProblems);
 apiRouter.post('/ward/community-problems', softAuthenticate, WardOfficerController.addCommunityProblem);
 apiRouter.post('/ward/community-problems/:id/reopen', softAuthenticate, WardOfficerController.reopenCommunityProblem);

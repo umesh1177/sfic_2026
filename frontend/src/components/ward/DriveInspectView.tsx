@@ -29,6 +29,7 @@ import {
   ChevronRight,
   Maximize2,
   Trash2,
+  Share2,
   X
 } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
@@ -37,6 +38,8 @@ import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
 import { ActivityRegistration } from '../../types/index.js';
 import { CertificateCard, DriveCertificateData } from '../common/CertificateCard.js';
+import { DigitalSignaturePad } from '../common/DigitalSignaturePad.js';
+import { LinkedInCertificateShareModal } from '../common/LinkedInCertificateShareModal.js';
 import { TablePagination } from '../common/TablePagination.js';
 
 const markerIcon = new L.Icon({
@@ -81,6 +84,8 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
   const [actionMsg, setActionMsg] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const [certOption, setCertOption] = useState<'all' | 'present_only'>('all');
+  const [digitalSignature, setDigitalSignature] = useState<string>('');
+  const [sharingCert, setSharingCert] = useState<DriveCertificateData | null>(null);
   const [actionEvId, setActionEvId] = useState<string | null>(null);
   const [rejectingEvId, setRejectingEvId] = useState<string | null>(null);
   const [rejectNote, setRejectNote] = useState<string>('');
@@ -113,6 +118,9 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
       }
       if (certRes.success && certRes.data) {
         setCertificates(certRes.data);
+        if (certRes.data.length > 0 && certRes.data[0]?.digital_signature) {
+          setDigitalSignature(certRes.data[0].digital_signature);
+        }
       }
     } catch (err) {
       console.error('Failed to load drive details:', err);
@@ -209,13 +217,13 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
     setIssuingCerts(true);
     setActionMsg(null);
     try {
-      const res = await api.issueDriveCertificates(activity.id, certOption);
+      const res = await api.issueDriveCertificates(activity.id, certOption, digitalSignature);
       if (res.data && res.data.length > 0) {
         setCertificates(res.data);
       }
       setActionMsg({
         type: 'success',
-        text: res.message || 'Official QR-verified certificates generated and sent to Community Head & volunteers!'
+        text: res.message || 'Official QR-verified certificates generated and digitally signed!'
       });
       confetti({ particleCount: 70, spread: 80, origin: { y: 0.6 } });
     } catch (err: any) {
@@ -1056,6 +1064,20 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
               </button>
             </div>
 
+            {/* Interactive Ward Officer Digital Signature Pad */}
+            <DigitalSignaturePad
+              initialSignature={digitalSignature}
+              onSaveSignature={(dataUrl) => {
+                setDigitalSignature(dataUrl);
+                setActionMsg({
+                  type: 'success',
+                  text: 'Official digital signature saved! Click "Sync / Re-Issue Certificates" or "Generate & Issue Certificates" to apply it to all certificates.'
+                });
+              }}
+              officerName={`Ward ${activity.ward_number || 3} Officer`}
+              wardNumber={activity.ward_number || 3}
+            />
+
             {/* Scope Selection Card before issuing */}
             {isCompleted && (
               <div className="p-4 rounded-2xl bg-[#f7fbf9] border border-[#cde6df] space-y-2.5">
@@ -1162,14 +1184,25 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                             )}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedCertId(cert.id)}
-                          className="px-2.5 py-1.5 rounded-xl bg-[#095c54] text-white text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
-                        >
-                          <Award className="w-3.5 h-3.5 text-amber-300" />
-                          <span>View</span>
-                        </button>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => setSharingCert(cert)}
+                            className="px-2 py-1.5 rounded-xl bg-blue-50 hover:bg-[#0a66c2] text-[#0a66c2] hover:text-white border border-blue-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition"
+                            title="Share on LinkedIn"
+                          >
+                            <Share2 className="w-3.5 h-3.5" />
+                            <span>Share</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCertId(cert.id)}
+                            className="px-2.5 py-1.5 rounded-xl bg-[#095c54] text-white text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
+                          >
+                            <Award className="w-3.5 h-3.5 text-amber-300" />
+                            <span>View</span>
+                          </button>
+                        </div>
                       </div>
                       );
                     })}
@@ -1244,14 +1277,25 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                                 : 'Today'}
                             </td>
                             <td className="py-3 px-4 text-right">
-                              <button
-                                type="button"
-                                onClick={() => setSelectedCertId(cert.id)}
-                                className="px-3.5 py-1.5 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
-                              >
-                                <Award className="w-3.5 h-3.5 text-amber-300" />
-                                <span>View Certificate</span>
-                              </button>
+                              <div className="inline-flex items-center gap-1.5 justify-end">
+                                <button
+                                  type="button"
+                                  onClick={() => setSharingCert(cert)}
+                                  className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-[#0a66c2] text-[#0a66c2] hover:text-white border border-blue-200 text-xs font-bold inline-flex items-center gap-1 transition shadow-2xs"
+                                  title="Share certificate with LinkedIn post preview"
+                                >
+                                  <Share2 className="w-3.5 h-3.5" />
+                                  <span>Share</span>
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setSelectedCertId(cert.id)}
+                                  className="px-3.5 py-1.5 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
+                                >
+                                  <Award className="w-3.5 h-3.5 text-amber-300" />
+                                  <span>View Certificate</span>
+                                </button>
+                              </div>
                             </td>
                           </tr>
                             );
@@ -1300,6 +1344,18 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                       <CertificateCard certificate={activeCert} />
                     </div>
                   </div>
+                )}
+
+                {/* LinkedIn Certificate Share Modal */}
+                {sharingCert && (
+                  <LinkedInCertificateShareModal
+                    certificate={sharingCert}
+                    onClose={() => setSharingCert(null)}
+                    onOpenFullCertificate={() => {
+                      setSelectedCertId(sharingCert.id);
+                      setSharingCert(null);
+                    }}
+                  />
                 )}
               </div>
             ) : (

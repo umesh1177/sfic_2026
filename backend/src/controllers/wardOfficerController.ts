@@ -3646,9 +3646,9 @@ export class WardOfficerController {
   public static async issueDriveCertificates(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
-      const { option } = req.body || {};
+      const { option, digital_signature } = req.body || {};
       const officerName = req.user?.full_name || 'Ward Officer';
-      const result = await DbRepository.issueDriveCertificates(id, officerName, option || 'all');
+      const result = await DbRepository.issueDriveCertificates(id, officerName, option || 'all', digital_signature);
       if (!result.success) {
         res.status(400).json({ success: false, error: result.message });
         return;
@@ -3688,9 +3688,19 @@ export class WardOfficerController {
       const { code } = req.params;
       const cert = await DbRepository.verifyCertificateByCode(code);
       if (!cert) {
+        if (req.headers.accept?.includes('text/html')) {
+          res.status(404).send(renderCertificateNotFoundHtml(code));
+          return;
+        }
         res.status(404).json({ success: false, error: 'Certificate not found or invalid verification code.' });
         return;
       }
+
+      if (req.headers.accept?.includes('text/html')) {
+        res.status(200).send(renderCertificateVerifiedHtml(cert));
+        return;
+      }
+
       res.status(200).json({ success: true, valid: true, data: cert });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -5024,5 +5034,129 @@ export function recordEvidenceForAssignment(assignmentId: string, evidenceRecord
       return;
     }
   }
+}
+
+function renderCertificateVerifiedHtml(cert: any): string {
+  const isLeader = cert.recipient_role === 'community_head';
+  const isAbsent = cert.attendance_status === 'absent';
+  const certDate = cert.issued_at
+    ? new Date(cert.issued_at).toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' })
+    : '2026';
+
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Verified Certificate - ${cert.certificate_code}</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+    body { background: #f0fdf4; color: #0f2925; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .card { background: #ffffff; width: 100%; max-width: 620px; border-radius: 24px; border: 1.5px solid #bbf7d0; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.08); overflow: hidden; }
+    .header { background: #095c54; color: #ffffff; padding: 24px; text-align: center; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; background: #dcfce7; color: #065f46; font-size: 11px; font-weight: 900; letter-spacing: 1px; text-transform: uppercase; padding: 4px 12px; border-radius: 999px; margin-bottom: 8px; }
+    .title { font-size: 20px; font-weight: 900; }
+    .subtitle { font-size: 12px; color: #a7f3d0; margin-top: 4px; }
+    .content { padding: 24px; }
+    .status-box { background: #ecfdf5; border: 1.5px solid #a7f3d0; border-radius: 16px; padding: 16px; text-align: center; margin-bottom: 20px; }
+    .recipient-title { font-size: 11px; text-transform: uppercase; color: #64748b; font-weight: 800; letter-spacing: 1px; }
+    .recipient-name { font-size: 24px; font-weight: 900; color: #095c54; margin: 6px 0; }
+    .role-badge { display: inline-block; font-size: 11px; font-weight: 800; padding: 4px 10px; border-radius: 6px; background: ${isLeader ? '#fef3c7; color:#92400e;' : isAbsent ? '#fee2e2; color:#991b1b;' : '#d1fae5; color:#065f46;'}; }
+    .info-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-bottom: 20px; }
+    .info-item { background: #f8fafc; padding: 12px; border-radius: 12px; border: 1px solid #e2e8f0; }
+    .info-label { font-size: 10px; text-transform: uppercase; color: #64748b; font-weight: 800; }
+    .info-val { font-size: 13px; font-weight: 800; color: #0f2925; margin-top: 2px; }
+    .signature-box { border-top: 1px dashed #cbd5e1; padding-top: 16px; display: flex; justify-content: space-between; align-items: flex-end; }
+    .sig-img { max-height: 48px; max-width: 150px; object-fit: contain; }
+    .footer { background: #f8fafc; padding: 14px; text-align: center; border-top: 1px solid #e2e8f0; font-size: 11px; color: #64748b; }
+    .btn { display: inline-block; margin-top: 12px; background: #095c54; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 10px; font-weight: 800; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="header">
+      <div class="badge">Official Municipal Verification</div>
+      <div class="title">Navsari Municipal Corporation</div>
+      <div class="subtitle">SwachhSetu Civic Cleanliness Recognition Portal</div>
+    </div>
+    <div class="content">
+      <div class="status-box">
+        <div style="font-size: 28px; margin-bottom: 4px;">✓</div>
+        <div style="font-size: 15px; font-weight: 900; color: #065f46;">Authentic &amp; Valid Certificate</div>
+        <div class="recipient-title" style="margin-top: 12px;">Proudly Awarded To</div>
+        <div class="recipient-name">${cert.recipient_name}</div>
+        <div class="role-badge">${isLeader ? 'Community Head · Organizer' : isAbsent ? 'Registered Volunteer · ABSENT' : 'Verified Volunteer · PRESENT'}</div>
+      </div>
+      <div class="info-grid">
+        <div class="info-item">
+          <div class="info-label">Cleanliness Drive</div>
+          <div class="info-val">${cert.drive_title}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Ward / Location</div>
+          <div class="info-val">Ward ${cert.ward_number || 3} · ${cert.location_name || 'Navsari'}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Organization</div>
+          <div class="info-val">${cert.community_name || 'Civic Action Team'}</div>
+        </div>
+        <div class="info-item">
+          <div class="info-label">Certificate Code</div>
+          <div class="info-val" style="font-family: monospace; color: #095c54;">${cert.certificate_code}</div>
+        </div>
+      </div>
+      <div class="signature-box">
+        <div>
+          <div class="info-label">Authorized By</div>
+          <div class="info-val">${cert.issued_by_officer || 'Ward Sanitary Officer'}</div>
+          <div style="font-size: 10px; color: #64748b; margin-top: 2px;">Ward ${cert.ward_number || 3} Officer · NMC</div>
+        </div>
+        <div style="text-align: right;">
+          ${cert.digital_signature ? `<img src="${cert.digital_signature}" alt="Digital Signature" class="sig-img" />` : '<div style="font-family:cursive;font-size:18px;color:#095c54;font-weight:bold;">Digitally Authorized</div>'}
+          <div style="font-size: 9px; color: #10b981; font-weight: 800; margin-top: 2px;">✓ Verified Digital Signature</div>
+        </div>
+      </div>
+      <div style="text-align: center; margin-top: 16px;">
+        <a href="/?verify_cert=${encodeURIComponent(cert.certificate_code)}" class="btn">View Full Certificate on Portal</a>
+      </div>
+    </div>
+    <div class="footer">
+      Issued on ${certDate} · Verification Hash: ${cert.certificate_code}
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
+function renderCertificateNotFoundHtml(code: string): string {
+  return `<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Certificate Not Found - SwachhSetu Navsari</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+    body { background: #fef2f2; color: #0f2925; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 16px; }
+    .card { background: #ffffff; width: 100%; max-width: 480px; border-radius: 24px; border: 1.5px solid #fecaca; box-shadow: 0 10px 25px -5px rgba(0, 0, 0, 0.08); overflow: hidden; text-align: center; padding: 32px 24px; }
+    .icon { font-size: 42px; margin-bottom: 12px; }
+    .title { font-size: 20px; font-weight: 900; color: #991b1b; }
+    .desc { font-size: 13px; color: #64748b; margin: 12px auto; max-width: 360px; line-height: 1.6; }
+    .code { font-family: monospace; font-size: 13px; font-weight: 800; background: #fee2e2; color: #991b1b; padding: 6px 14px; border-radius: 8px; display: inline-block; }
+    .btn { display: inline-block; margin-top: 20px; background: #095c54; color: #fff; text-decoration: none; padding: 10px 20px; border-radius: 10px; font-weight: 800; font-size: 12px; }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon">⚠️</div>
+    <div class="title">Certificate Record Not Found</div>
+    <div class="desc">The certificate code you scanned could not be validated against the Navsari Municipal Corporation official registry.</div>
+    <div class="code">${code || 'Unknown Code'}</div>
+    <div>
+      <a href="/" class="btn">Return to SwachhSetu Home</a>
+    </div>
+  </div>
+</body>
+</html>`;
 }
 
