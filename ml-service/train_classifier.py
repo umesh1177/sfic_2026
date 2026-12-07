@@ -22,9 +22,9 @@ from torch.utils.data import DataLoader, Dataset
 import torchvision.models as models
 import torchvision.transforms as transforms
 from torchvision.datasets import ImageFolder
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 
-from model import NavsariWasteNet, CIVIC_CATEGORIES
+from model import NavsariWasteNet, CIVIC_CATEGORIES, VALID_CIVIC_CATEGORIES
 from preprocess import preprocess_cv_image
 
 
@@ -168,6 +168,11 @@ def get_civic_category_index(folder_name: str) -> int:
         "littering": "Littering",
         "drainage waste accumulation": "Drainage / Waste Accumulation",
         "clean not garbage": "Clean / Not Garbage",
+        "floor": "Clean / Not Garbage",
+        "clean floor": "Clean / Not Garbage",
+        "surroundings": "Clean / Not Garbage",
+        "surrounding": "Clean / Not Garbage",
+        "clean surroundings": "Clean / Not Garbage",
         "garbage sketch": "Garbage Sketch / Drawing",
         "sketch": "Garbage Sketch / Drawing",
         "drawing": "Garbage Sketch / Drawing",
@@ -178,6 +183,7 @@ def get_civic_category_index(folder_name: str) -> int:
         "other cleanliness": "Other Cleanliness Issues",
         "potholes degraded road": "Potholes / Degraded Road",
         "potholes": "Potholes / Degraded Road",
+        "pothole": "Potholes / Degraded Road",
         "fallen tree blockage": "Fallen Tree / Blockage",
         "fallen tree": "Fallen Tree / Blockage",
         "railing parapet damaged": "Railing / Parapet Damaged",
@@ -204,11 +210,12 @@ def get_civic_category_index(folder_name: str) -> int:
 
 class PreprocessedDataset(Dataset):
     """Recursively collects images from root, supporting nested folders like Invalid_Categories/."""
-    def __init__(self, root: str, transform=None, is_training: bool = True):
+    def __init__(self, root: str, transform=None, is_training: bool = True, shared_cache: Dict[str, Image.Image] = None):
         self.root = root
         self.transform = transform
         self.is_training = is_training
         self.samples = []
+        self._cache: Dict[str, Image.Image] = shared_cache if shared_cache is not None else {}
 
         valid_exts = {".jpg", ".jpeg", ".png", ".webp", ".bmp"}
         real_samples_by_class: Dict[str, List] = {c: [] for c in CIVIC_CATEGORIES}
@@ -227,6 +234,7 @@ class PreprocessedDataset(Dataset):
                 continue
 
             cat_name = CIVIC_CATEGORIES[civic_idx]
+            folder_real_samples = []
             for fname in filenames:
                 ext = os.path.splitext(fname)[1].lower()
                 if ext in valid_exts and not fname.startswith("."):
@@ -234,7 +242,15 @@ class PreprocessedDataset(Dataset):
                     if fname.startswith("bootstrap_"):
                         bootstrap_samples_by_class[cat_name].append((full_path, civic_idx))
                     else:
-                        real_samples_by_class[cat_name].append((full_path, civic_idx))
+                        folder_real_samples.append((full_path, civic_idx))
+
+            # Preserve strong representation for newly added minority subfolders (e.g. Surroundings, Floor)
+            if self.is_training and len(folder_real_samples) > 0:
+                if folder_name.lower() in ("surroundings", "surrounding"):
+                    folder_real_samples = folder_real_samples * 5
+                elif folder_name.lower() in ("floor",) and len(folder_real_samples) < 150:
+                    folder_real_samples = folder_real_samples * 2
+            real_samples_by_class[cat_name].extend(folder_real_samples)
 
         # Assemble samples: prioritize real photos; use bootstrap only if category has 0 real photos
         for cat_name in CIVIC_CATEGORIES:
@@ -273,11 +289,13 @@ class PreprocessedDataset(Dataset):
 
     def __getitem__(self, idx):
         path, target_label = self.samples[idx]
-        with open(path, "rb") as f:
-            img = Image.open(f).convert("RGB")
-
-        # Apply CLAHE & Median filter to match inference pipeline
-        img_prep = preprocess_cv_image(img, target_size=(224, 224), use_clahe=True, use_median=True)
+        img_prep = self._cache.get(path)
+        if img_prep is None:
+            with open(path, "rb") as f:
+                img = ImageOps.exif_transpose(Image.open(f)).convert("RGB")
+            # Apply CLAHE & Median filter once and cache the resized 224x224 PIL image in RAM
+            img_prep = preprocess_cv_image(img, target_size=(224, 224), use_clahe=True, use_median=True)
+            self._cache[path] = img_prep
 
         if self.transform:
             img_tensor = self.transform(img_prep)
@@ -298,7 +316,9 @@ def train_waste_model(
     epochs: int = 10,
     batch_size: int = 8,
     lr: float = 0.0003,
-    patience: int = 3
+    patience: int = 3,
+    start_epoch: int = 1,
+    export_only: bool = False
 ):
     print("=" * 70)
     print("  MY CLEAN NAVSARI - Fast EfficientNet-B0 Waste Classifier Training")
@@ -378,11 +398,12 @@ def train_waste_model(
         param.requires_grad = False
 
     # Label smoothing cross entropy with class weighting prevents overconfidence and balances categories
-    criterion = nn.CrossEntropyLoss(weight=weights_tensor, label_smoothing=0.10)
+    criterion = nn.CrossEntropyLoss(weight=weights_tensor, label_smoothing=0.05)
     optimizer = optim.AdamW(model.classifier.parameters(), lr=lr, weight_decay=1e-4)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=1e-6)
 
     best_val_loss = float("inf")
+    best_val_acc = 0.0
     best_weights = None
     epochs_no_improve = 0
 
@@ -391,99 +412,154 @@ def train_waste_model(
     print("\n[TRAINING START] Beginning training with Early Stopping & Cosine LR Schedule...")
     start_time = time.time()
 
-    for epoch in range(1, epochs + 1):
-        # Unfreeze top feature layers after 2 warmup epochs
-        if epoch == 3:
-            print("[INFO] Unfreezing top backbone layers for fine-tuning...")
-            for param in model.features[-3:].parameters():
-                param.requires_grad = True
-            optimizer = optim.AdamW(filter(lambda p: p.requires_grad, model.parameters()), lr=lr * 0.5, weight_decay=1e-4)
-            scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs - 2), eta_min=1e-6)
-
-        # Train step
-        model.train()
-        train_loss = 0.0
-        train_correct = 0
-        total_train = 0
-
-        for b_idx, (images, labels) in enumerate(train_loader):
-            images = images.to(device)
-            labels = labels.to(device)
-
-            optimizer.zero_grad()
-            logits, _ = model(images)
-            loss = criterion(logits, labels)
-            loss.backward()
-            optimizer.step()
-
-            train_loss += loss.item() * images.size(0)
-            preds = logits.argmax(dim=1)
-            train_correct += (preds == labels).sum().item()
-            total_train += images.size(0)
-
-            if (b_idx + 1) % 30 == 0 or (b_idx + 1) == len(train_loader):
-                batch_acc = (train_correct / max(total_train, 1)) * 100.0
-                print(f"  [Epoch {epoch:02d}] Batch {b_idx + 1:03d}/{len(train_loader):03d} - Loss: {loss.item():.4f} - Acc: {batch_acc:.1f}%")
-
-        scheduler.step()
-
-        # Validation step
+    if not export_only and start_epoch > 1 and os.path.exists(output_weights):
         model.eval()
-        val_loss = 0.0
-        val_correct = 0
-        total_val = 0
-
+        base_loss = 0.0
+        base_correct = 0
+        base_total = 0
         with torch.no_grad():
             for images, labels in val_loader:
+                logits, _ = model(images.to(device))
+                loss = criterion(logits, labels.to(device))
+                base_loss += loss.item() * images.size(0)
+                base_correct += (logits.argmax(dim=1).cpu() == labels).sum().item()
+                base_total += images.size(0)
+        best_val_loss = base_loss / max(base_total, 1)
+        best_val_acc = (base_correct / max(base_total, 1)) * 100.0
+        best_weights = copy.deepcopy(model.state_dict())
+        print(f"[RESUME] Loaded baseline from Epoch {start_epoch - 1}: Val Loss {best_val_loss:.4f} (Acc: {best_val_acc:.1f}%)")
+
+    if export_only:
+        print("[EXPORT ONLY] Skipping training epochs; evaluating loaded checkpoint and refreshing prototypes...")
+    else:
+        for epoch in range(start_epoch, epochs + 1):
+            # Unfreeze top 4 backbone blocks for domain fine-tuning from epoch >= 2
+            if epoch >= 2 and not any(p.requires_grad for p in model.features[-4:].parameters()):
+                print("[INFO] Unfreezing top 4 backbone blocks for domain fine-tuning...")
+                for param in model.features[-4:].parameters():
+                    param.requires_grad = True
+                optimizer = optim.AdamW([
+                    {"params": model.features[-4:].parameters(), "lr": lr * 0.25},
+                    {"params": model.classifier.parameters(), "lr": lr * 0.8}
+                ], weight_decay=1e-4)
+                scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=max(1, epochs - epoch + 1), eta_min=1e-6)
+
+            # Train step
+            model.train()
+            train_loss = 0.0
+            train_correct = 0
+            total_train = 0
+
+            for b_idx, (images, labels) in enumerate(train_loader):
                 images = images.to(device)
                 labels = labels.to(device)
 
+                optimizer.zero_grad()
                 logits, _ = model(images)
                 loss = criterion(logits, labels)
+                loss.backward()
+                optimizer.step()
 
-                val_loss += loss.item() * images.size(0)
+                train_loss += loss.item() * images.size(0)
                 preds = logits.argmax(dim=1)
-                val_correct += (preds == labels).sum().item()
-                total_val += images.size(0)
+                train_correct += (preds == labels).sum().item()
+                total_train += images.size(0)
 
-        epoch_train_loss = train_loss / max(total_train, 1)
-        epoch_train_acc = (train_correct / max(total_train, 1)) * 100.0
-        epoch_val_loss = val_loss / max(total_val, 1)
-        epoch_val_acc = (val_correct / max(total_val, 1)) * 100.0
+                if (b_idx + 1) % 30 == 0 or (b_idx + 1) == len(train_loader):
+                    batch_acc = (train_correct / max(total_train, 1)) * 100.0
+                    print(f"  [Epoch {epoch:02d}] Batch {b_idx + 1:03d}/{len(train_loader):03d} - Loss: {loss.item():.4f} - Acc: {batch_acc:.1f}%")
 
-        print(
-            f"Epoch [{epoch:02d}/{epochs:02d}] "
-            f"Train Loss: {epoch_train_loss:.4f} (Acc: {epoch_train_acc:.1f}%) | "
-            f"Val Loss: {epoch_val_loss:.4f} (Acc: {epoch_val_acc:.1f}%)"
-        )
+            scheduler.step()
 
-        # Early Stopping check
-        if epoch_val_loss < best_val_loss:
-            best_val_loss = epoch_val_loss
-            best_weights = copy.deepcopy(model.state_dict())
-            epochs_no_improve = 0
-            torch.save(best_weights, output_weights)
-            print(f"  --> Saved new best checkpoint to {output_weights}")
-        else:
-            epochs_no_improve += 1
-            if epochs_no_improve >= patience:
-                print(f"[EARLY STOPPING] Validation loss stopped improving for {patience} epochs. Stopping early to prevent overfitting.")
-                break
+            # Validation step with per-class tracking
+            model.eval()
+            val_loss = 0.0
+            val_correct = 0
+            total_val = 0
+            class_correct = [0] * len(CIVIC_CATEGORIES)
+            class_total = [0] * len(CIVIC_CATEGORIES)
 
-    # Restore best weights
-    if best_weights is not None:
-        model.load_state_dict(best_weights)
-        print("[RESTORE] Restored best model weights from checkpoint.")
+            with torch.no_grad():
+                for images, labels in val_loader:
+                    images = images.to(device)
+                    labels = labels.to(device)
+
+                    logits, _ = model(images)
+                    loss = criterion(logits, labels)
+
+                    val_loss += loss.item() * images.size(0)
+                    preds = logits.argmax(dim=1)
+                    val_correct += (preds == labels).sum().item()
+                    total_val += images.size(0)
+                    for p, y in zip(preds.tolist(), labels.tolist()):
+                        class_total[y] += 1
+                        if p == y:
+                            class_correct[y] += 1
+
+            epoch_train_loss = train_loss / max(total_train, 1)
+            epoch_train_acc = (train_correct / max(total_train, 1)) * 100.0
+            epoch_val_loss = val_loss / max(total_val, 1)
+            epoch_val_acc = (val_correct / max(total_val, 1)) * 100.0
+
+            print(
+                f"Epoch [{epoch:02d}/{epochs:02d}] "
+                f"Train Loss: {epoch_train_loss:.4f} (Acc: {epoch_train_acc:.1f}%) | "
+                f"Val Loss: {epoch_val_loss:.4f} (Acc: {epoch_val_acc:.1f}%)"
+            )
+
+            # Save best checkpoint using combined validation accuracy & loss criterion
+            is_better = (epoch_val_acc > best_val_acc) or (abs(epoch_val_acc - best_val_acc) < 0.2 and epoch_val_loss < best_val_loss)
+            if is_better or best_weights is None:
+                best_val_loss = min(best_val_loss, epoch_val_loss)
+                best_val_acc = max(best_val_acc, epoch_val_acc)
+                best_weights = copy.deepcopy(model.state_dict())
+                epochs_no_improve = 0
+                torch.save(best_weights, output_weights)
+                print(f"  --> Saved new best checkpoint to {output_weights} (Val Acc: {epoch_val_acc:.1f}%)")
+            else:
+                epochs_no_improve += 1
+                if epochs_no_improve >= patience:
+                    print(f"[EARLY STOPPING] Validation stopped improving for {patience} epochs. Stopping early to prevent overfitting.")
+                    break
+
+        # Restore best weights
+        if best_weights is not None:
+            model.load_state_dict(best_weights)
+            print("[RESTORE] Restored best model weights from checkpoint.")
+
+    # Print final per-class validation report
+    print("\n[EVALUATION] Final Per-Class Validation Accuracy:")
+    model.eval()
+    eval_correct = [0] * len(CIVIC_CATEGORIES)
+    eval_total = [0] * len(CIVIC_CATEGORIES)
+    with torch.no_grad():
+        for images, labels in val_loader:
+            logits, _ = model(images.to(device))
+            preds = logits.argmax(dim=1).cpu().tolist()
+            for p, y in zip(preds, labels.tolist()):
+                eval_total[y] += 1
+                if p == y:
+                    eval_correct[y] += 1
+    for i, cat in enumerate(CIVIC_CATEGORIES):
+        if eval_total[i] > 0:
+            acc = (eval_correct[i] / eval_total[i]) * 100.0
+            print(f"  - {cat:32}: {eval_correct[i]:3d}/{eval_total[i]:3d} ({acc:5.1f}%)")
+    overall_eval_acc = (sum(eval_correct) / max(sum(eval_total), 1)) * 100.0
+    best_val_acc = max(best_val_acc, overall_eval_acc)
+    print(f"  => Overall Validation Accuracy: {sum(eval_correct)}/{sum(eval_total)} ({overall_eval_acc:.1f}%)")
 
     # -----------------------------------------------------------------
-    # 4. EXPORT INITIAL PROTOTYPE CENTROIDS FOR CONTINUAL ONLINE LEARNER
+    # 4. EXPORT INITIAL PROTOTYPE CENTROIDS & DIVERSE EXEMPLARS
     # -----------------------------------------------------------------
-    print("\n[PROTOTYPES] Computing normalized class centroids for continuous online learner...")
+    print("\n[PROTOTYPES] Computing normalized class centroids and diverse sub-cluster exemplars...")
     model.eval()
     class_features: Dict[str, List[torch.Tensor]] = {c: [] for c in CIVIC_CATEGORIES}
 
+    train_eval_ds = PreprocessedDataset(train_path, transform=val_transforms, is_training=False, shared_cache=train_ds._cache)
+    train_eval_loader = DataLoader(train_eval_ds, batch_size=batch_size, shuffle=False)
+
     with torch.no_grad():
-        for loader in [val_loader, train_loader]:
+        for loader in [val_loader, train_eval_loader]:
             for images, labels in loader:
                 images = images.to(device)
                 _, feats = model(images)
@@ -501,29 +577,75 @@ def train_waste_model(
             centroid = centroid / (centroid.norm(p=2) + 1e-6)
             prototypes[cat] = [round(float(x), 5) for x in centroid.tolist()]
 
-    # Save to online_prototypes.json (preserve existing exemplar bank)
+    # Preserve existing user-submitted samples (exclude stale auto-exported train_exemplar entries)
     existing_samples = []
     if os.path.exists(output_prototypes):
         try:
             with open(output_prototypes, "r", encoding="utf-8") as f:
                 old_data = json.load(f)
-                existing_samples = old_data.get("samples", [])
+                existing_samples = [s for s in old_data.get("samples", []) if s.get("source") != "train_exemplar"]
         except Exception:
             pass
+
+    # Export clean, orientation-corrected exemplar vectors specifically for subfolders (Floor, Surroundings, Potholes, etc.)
+    exemplar_targets = [
+        ("Invalid_Categories/Surroundings", "Clean / Not Garbage", 15),
+        ("Invalid_Categories/Floor", "Clean / Not Garbage", 20),
+        ("Invalid_Categories/Clean_Not_Garbage", "Clean / Not Garbage", 12),
+        ("Potholes_Degraded_Road", "Potholes / Degraded Road", 20),
+        ("Open_Garbage_Dumping", "Open Garbage Dumping", 10),
+        ("Overflowing_Dustbin", "Overflowing Dustbin", 10),
+        ("Littering", "Littering", 10),
+        ("Drainage_Waste_Accumulation", "Drainage / Waste Accumulation", 10),
+        ("Fallen_Tree_Blockage", "Fallen Tree / Blockage", 10),
+        ("Roadside_Garbage", "Roadside Garbage", 10),
+        ("Railing_Parapet_Damaged", "Railing / Parapet Damaged", 10),
+    ]
+    valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
+    exported_exemplars = []
+    with torch.no_grad():
+        for rel_folder, cat_label, max_k in exemplar_targets:
+            folder_path = os.path.join(train_path, rel_folder)
+            if not os.path.isdir(folder_path):
+                continue
+            files = sorted([f for f in os.listdir(folder_path) if f.lower().endswith(valid_exts) and not f.startswith((".", "bootstrap_"))])
+            if not files:
+                continue
+            step = max(1, len(files) // max_k)
+            chosen = files[::step][:max_k]
+            for fname in chosen:
+                try:
+                    with open(os.path.join(folder_path, fname), "rb") as fp:
+                        im = ImageOps.exif_transpose(Image.open(fp)).convert("RGB")
+                    im_prep = preprocess_cv_image(im, target_size=(224, 224), use_clahe=True, use_median=True)
+                    t_in = val_transforms(im_prep).unsqueeze(0).to(device)
+                    _, feat = model(t_in)
+                    vec = [round(float(x), 5) for x in feat[0].cpu().tolist()]
+                    exported_exemplars.append({
+                        "category": cat_label,
+                        "vector": vec,
+                        "description": f"Trained exemplar from {rel_folder}/{fname}",
+                        "source": "train_exemplar",
+                        "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                    })
+                except Exception:
+                    continue
+
+    all_samples = (existing_samples + exported_exemplars)[-500:]
 
     os.makedirs(os.path.dirname(output_prototypes), exist_ok=True)
     with open(output_prototypes, "w", encoding="utf-8") as f:
         json.dump({
             "prototypes": prototypes,
-            "samples": existing_samples,
+            "samples": all_samples,
             "generated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         }, f, indent=2)
 
     elapsed = time.time() - start_time
     print("=" * 70)
-    print(f"  TRAINING COMPLETED IN {elapsed:.1f}s")
+    print(f"  TRAINING COMPLETED IN {elapsed:.1f}s (Best Val Acc: {best_val_acc:.1f}%)")
     print(f"  Model Weights Saved: {output_weights}")
-    print(f"  Continual Prototypes Exported: {output_prototypes}")
+    print(f"  Continual Prototypes Exported: {output_prototypes} ({len(all_samples)} exemplars)")
     print("=" * 70)
 
 
@@ -534,6 +656,8 @@ if __name__ == "__main__":
     parser.add_argument("--batch_size", type=int, default=16, help="Batch size")
     parser.add_argument("--lr", type=float, default=0.0003, help="Learning rate")
     parser.add_argument("--patience", type=int, default=3, help="Early stopping patience")
+    parser.add_argument("--start_epoch", type=int, default=1, help="Resume training from specific epoch number")
+    parser.add_argument("--export_only", action="store_true", help="Skip training and only evaluate + export prototypes")
     parser.add_argument("--output", type=str, default="weights/waste_efficientnet_navsari.pt", help="Output model path")
     args = parser.parse_args()
 
@@ -543,5 +667,7 @@ if __name__ == "__main__":
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
-        patience=args.patience
+        patience=args.patience,
+        start_epoch=args.start_epoch,
+        export_only=args.export_only
     )

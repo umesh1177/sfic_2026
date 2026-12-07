@@ -15,7 +15,7 @@ except ImportError:
     cv2 = None
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 from typing import Tuple, Optional
 
 
@@ -59,7 +59,7 @@ def preprocess_cv_image(
     if isinstance(image, np.ndarray):
         img_rgb = Image.fromarray(image).convert("RGB")
     else:
-        img_rgb = image.convert("RGB")
+        img_rgb = ImageOps.exif_transpose(image).convert("RGB")
 
     if not HAS_CV2 or cv2 is None:
         return img_rgb.resize(target_size, Image.Resampling.BILINEAR)
