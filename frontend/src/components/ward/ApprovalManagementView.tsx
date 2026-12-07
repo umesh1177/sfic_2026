@@ -81,8 +81,11 @@ export const ApprovalManagementView: React.FC<ApprovalManagementViewProps> = ({ 
       setApprovals(list);
       if (res.counts) {
         setCounts(res.counts);
-        // Smart auto-tab: If there are cleanliness drives pending and 0 community registrations, auto-switch to activity tab
-        if (res.counts.cleanliness_drives > 0 && res.counts.community_registrations === 0) {
+        // Smart auto-tab: Auto-switch to Cleanliness Drive Approval tab when drive proposals are waiting and no community registrations are pending
+        if (
+          res.counts.community_registrations === 0 &&
+          (res.counts.cleanliness_drives > 0 || (res.counts.total_citywide_cleanliness_drives || 0) > 0)
+        ) {
           setActiveTab('activity');
         }
       }

@@ -482,6 +482,11 @@ export const CommunityHeadDashboard: React.FC<CommunityHeadDashboardProps> = ({
               onRefreshActivities={loadData}
               initialOpenCreateWizard={openCreateWizardDirectly}
               initialLinkedProblem={linkedProblemForDrive}
+              communityWardNumber={dashboardSummary?.community?.ward_number}
+              onWizardClosed={() => {
+                setOpenCreateWizardDirectly(false);
+                setLinkedProblemForDrive(null);
+              }}
               selectedActivityId={selectedActivityId || undefined}
               onClearSelectedActivity={() => setSelectedActivityId(null)}
               initialSubTab={

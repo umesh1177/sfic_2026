@@ -30,6 +30,11 @@ import {
   Maximize2,
   Trash2,
   Share2,
+  Search,
+  Copy,
+  Eye,
+  Printer,
+  Download,
   X
 } from 'lucide-react';
 import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
@@ -37,7 +42,7 @@ import L from 'leaflet';
 import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
 import { ActivityRegistration } from '../../types/index.js';
-import { CertificateCard, DriveCertificateData } from '../common/CertificateCard.js';
+import { CertificateCard, DriveCertificateData, printCertificate, downloadCertificateHtml } from '../common/CertificateCard.js';
 import { DigitalSignaturePad } from '../common/DigitalSignaturePad.js';
 import { LinkedInCertificateShareModal } from '../common/LinkedInCertificateShareModal.js';
 import { TablePagination } from '../common/TablePagination.js';
@@ -86,6 +91,8 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
   const [certOption, setCertOption] = useState<'all' | 'present_only'>('all');
   const [digitalSignature, setDigitalSignature] = useState<string>('');
   const [sharingCert, setSharingCert] = useState<DriveCertificateData | null>(null);
+  const [certSearch, setCertSearch] = useState<string>('');
+  const [copiedCertCode, setCopiedCertCode] = useState<string | null>(null);
   const [actionEvId, setActionEvId] = useState<string | null>(null);
   const [rejectingEvId, setRejectingEvId] = useState<string | null>(null);
   const [rejectNote, setRejectNote] = useState<string>('');
@@ -1153,121 +1160,209 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
               </div>
             )}
 
-            {certificates.length > 0 ? (
+            {certificates.length > 0 ? (() => {
+              const filteredDriveCerts = certSearch.trim()
+                ? certificates.filter(c => {
+                    const q = certSearch.toLowerCase().trim();
+                    return (
+                      (c.certificate_code || '').toLowerCase().includes(q) ||
+                      (c.recipient_name || '').toLowerCase().includes(q) ||
+                      (c.community_name || '').toLowerCase().includes(q)
+                    );
+                  })
+                : certificates;
+              const pagedDriveCerts = filteredDriveCerts.slice((certPage - 1) * tablePageSize, certPage * tablePageSize);
+              const handleCopyCert = (code: string) => {
+                navigator.clipboard?.writeText(code);
+                setCopiedCertCode(code);
+                setTimeout(() => setCopiedCertCode(null), 2000);
+              };
+              const getInitials = (name: string) =>
+                (name || 'C')
+                  .split(' ')
+                  .filter(Boolean)
+                  .slice(0, 2)
+                  .map(s => s[0].toUpperCase())
+                  .join('');
+
+              return (
               <div className="space-y-4">
-                <div className="rounded-2xl border border-slate-200 overflow-hidden bg-white">
+                <div className="rounded-3xl border border-slate-200/80 overflow-hidden bg-white shadow-xs">
+                  {/* Clean Table Toolbar */}
+                  <div className="px-4 sm:px-5 py-3.5 bg-slate-50/70 border-b border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-black text-[#0f2925]">Issued Credentials</span>
+                      <span className="px-2 py-0.5 rounded-full bg-emerald-50 text-[#095c54] border border-emerald-200 text-[10px] font-black">
+                        {filteredDriveCerts.length} {filteredDriveCerts.length === 1 ? 'record' : 'records'}
+                      </span>
+                    </div>
+                    <div className="relative w-full sm:w-64">
+                      <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={certSearch}
+                        onChange={e => {
+                          setCertSearch(e.target.value);
+                          setCertPage(1);
+                        }}
+                        placeholder="Filter by name or code..."
+                        className="w-full pl-8 pr-7 py-1.5 rounded-xl border border-slate-200 bg-white text-xs font-semibold text-slate-800 outline-none focus:border-[#095c54]"
+                      />
+                      {certSearch && (
+                        <button
+                          type="button"
+                          onClick={() => { setCertSearch(''); setCertPage(1); }}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
                   {/* Mobile Issued Certificates Cards (< md) */}
                   <div className="md:hidden divide-y divide-slate-100">
-                    {certificates
-                      .slice((certPage - 1) * tablePageSize, certPage * tablePageSize)
-                      .map((cert, pageIdx) => {
-                        const idx = (certPage - 1) * tablePageSize + pageIdx;
-                        return (
-                      <div key={cert.id || cert.certificate_code} className="p-3 flex items-center justify-between gap-2">
-                        <div className="min-w-0 space-y-0.5">
-                          <p className="font-extrabold text-xs text-[#0f2925] truncate">{idx + 1}. {cert.recipient_name}</p>
-                          <div className="flex items-center gap-1.5 flex-wrap">
-                            <span className="font-mono text-[10px] font-black text-[#095c54] bg-[#f0f7f5] px-1.5 py-0.5 rounded">
+                    {pagedDriveCerts.map((cert) => {
+                      const isLeader = cert.recipient_role === 'community_head';
+                      return (
+                      <div key={cert.id || cert.certificate_code} className="p-3.5 space-y-2.5">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div className={`w-7 h-7 rounded-full flex items-center justify-center font-black text-[10px] shrink-0 ${
+                              isLeader ? 'bg-amber-100 text-amber-800' : 'bg-teal-100 text-[#095c54]'
+                            }`}>
+                              {getInitials(cert.recipient_name)}
+                            </div>
+                            <p className="font-extrabold text-xs text-[#0f2925] truncate">{cert.recipient_name}</p>
+                          </div>
+                          {cert.attendance_status === 'absent' ? (
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-rose-50 text-rose-700 border border-rose-200 shrink-0">
+                              Absent
+                            </span>
+                          ) : (
+                            <span className="px-2 py-0.5 rounded-full text-[9px] font-black uppercase bg-emerald-50 text-emerald-800 border border-emerald-200 shrink-0">
+                              {isLeader ? 'Organizer' : 'Present'}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-1">
+                            <span className="font-mono text-[10px] font-bold text-[#095c54] bg-[#e6f4f1] border border-[#a7f3d0] px-2 py-0.5 rounded-md">
                               {cert.certificate_code}
                             </span>
-                            <span className="text-[9px] font-black uppercase text-slate-500">
-                              {cert.recipient_role === 'community_head' ? 'Head' : 'Citizen'}
-                            </span>
-                            {cert.attendance_status === 'absent' ? (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-rose-50 text-rose-700 border border-rose-200">
-                                Absent
-                              </span>
-                            ) : (
-                              <span className="px-1.5 py-0.5 rounded text-[9px] font-black uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                {cert.recipient_role === 'community_head' ? 'Organizer' : 'Present'}
-                              </span>
-                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCert(cert.certificate_code)}
+                              className="p-1 text-slate-400 hover:text-[#095c54]"
+                            >
+                              {copiedCertCode === cert.certificate_code ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                            </button>
                           </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            type="button"
-                            onClick={() => setSharingCert(cert)}
-                            className="px-2 py-1.5 rounded-xl bg-blue-50 hover:bg-[#0a66c2] text-[#0a66c2] hover:text-white border border-blue-200 text-[11px] font-extrabold inline-flex items-center gap-1 transition"
-                            title="Share on LinkedIn"
-                          >
-                            <Share2 className="w-3.5 h-3.5" />
-                            <span>Share</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSelectedCertId(cert.id)}
-                            className="px-2.5 py-1.5 rounded-xl bg-[#095c54] text-white text-[11px] font-extrabold inline-flex items-center gap-1 shrink-0"
-                          >
-                            <Award className="w-3.5 h-3.5 text-amber-300" />
-                            <span>View</span>
-                          </button>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => setSelectedCertId(cert.id)}
+                              className="px-2.5 py-1.5 rounded-xl bg-[#e6f4f1] text-[#095c54] text-[11px] font-extrabold inline-flex items-center gap-1"
+                            >
+                              <Eye className="w-3 h-3" />
+                              <span>View</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setSharingCert(cert)}
+                              className="px-2.5 py-1.5 rounded-xl bg-blue-50 text-[#0a66c2] border border-blue-200 text-[11px] font-extrabold inline-flex items-center gap-1"
+                            >
+                              <Share2 className="w-3 h-3" />
+                              <span>Share</span>
+                            </button>
+                          </div>
                         </div>
                       </div>
                       );
                     })}
                   </div>
 
-                  {/* Desktop Table (>= md) */}
+                  {/* Desktop Modern Table (>= md) */}
                   <div className="hidden md:block overflow-x-auto">
                     <table className="w-full text-left border-collapse">
                       <thead>
-                        <tr className="bg-[#f7f9f8] border-b border-slate-200 text-[11px] font-black uppercase tracking-wider text-slate-500">
-                          <th className="py-3 px-4">#</th>
-                          <th className="py-3 px-4">Certificate Code</th>
-                          <th className="py-3 px-4">Recipient Name</th>
-                          <th className="py-3 px-4">Role</th>
-                          <th className="py-3 px-4">Attendance</th>
-                          <th className="py-3 px-4">Issued Date</th>
-                          <th className="py-3 px-4 text-right">Action</th>
+                        <tr className="bg-slate-50/90 border-b border-slate-200/80 text-[10px] font-extrabold uppercase tracking-wider text-slate-500">
+                          <th className="py-3 pl-5 pr-3">Credential ID</th>
+                          <th className="py-3 px-3">Recipient</th>
+                          <th className="py-3 px-3">Verification</th>
+                          <th className="py-3 px-3">Issued</th>
+                          <th className="py-3 pl-3 pr-5 text-right">Actions</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-xs">
-                        {certificates
-                      .slice((certPage - 1) * tablePageSize, certPage * tablePageSize)
-                      .map((cert, pageIdx) => {
-                        const idx = (certPage - 1) * tablePageSize + pageIdx;
-                        return (
-                          <tr key={cert.id || cert.certificate_code} className="hover:bg-slate-50/80 transition">
-                            <td className="py-3 px-4 font-bold text-slate-400">{idx + 1}</td>
-                            <td className="py-3 px-4">
-                              <span className="font-mono text-[11px] font-black text-[#095c54] bg-[#f0f7f5] border border-[#cde6df] px-2.5 py-1 rounded-lg">
-                                {cert.certificate_code}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <p className="font-extrabold text-[#0f2925]">{cert.recipient_name}</p>
-                              {cert.community_name && (
-                                <p className="text-[11px] text-slate-500">{cert.community_name}</p>
-                              )}
-                            </td>
-                            <td className="py-3 px-4">
-                              <span
-                                className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase border ${
-                                  cert.recipient_role === 'community_head'
-                                    ? 'bg-amber-50 text-amber-800 border-amber-200'
-                                    : 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                }`}
-                              >
-                                {cert.recipient_role === 'community_head' ? 'Community Head' : 'Citizen Volunteer'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              {cert.attendance_status === 'absent' ? (
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-50 text-rose-700 border border-rose-200">
-                                  Absent
+                        {pagedDriveCerts.map((cert) => {
+                          const isLeader = cert.recipient_role === 'community_head';
+                          return (
+                          <tr key={cert.id || cert.certificate_code} className="hover:bg-[#f7fbf9]/70 transition-colors">
+                            <td className="py-3.5 pl-5 pr-3 align-middle">
+                              <div className="flex items-center gap-1.5">
+                                <span className="font-mono text-[11px] font-bold text-[#095c54] bg-[#e6f4f1]/90 border border-[#a7f3d0] px-2.5 py-1 rounded-lg">
+                                  {cert.certificate_code}
                                 </span>
-                              ) : cert.recipient_role === 'community_head' ? (
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-50 text-amber-800 border border-amber-200">
-                                  Organizer
-                                </span>
-                              ) : (
-                                <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                  Present
-                                </span>
-                              )}
+                                <button
+                                  type="button"
+                                  onClick={() => handleCopyCert(cert.certificate_code)}
+                                  className="p-1.5 rounded-lg text-slate-400 hover:text-[#095c54] hover:bg-emerald-50 transition"
+                                  title="Copy Certificate ID"
+                                >
+                                  {copiedCertCode === cert.certificate_code ? (
+                                    <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                  ) : (
+                                    <Copy className="w-3.5 h-3.5" />
+                                  )}
+                                </button>
+                              </div>
                             </td>
-                            <td className="py-3 px-4 text-slate-600 font-medium">
+                            <td className="py-3.5 px-3 align-middle">
+                              <div className="flex items-center gap-2.5">
+                                <div className={`w-8 h-8 rounded-full flex items-center justify-center font-black text-[11px] shrink-0 ${
+                                  isLeader
+                                    ? 'bg-amber-100 text-amber-800 border border-amber-200'
+                                    : 'bg-teal-100 text-[#095c54] border border-teal-200'
+                                }`}>
+                                  {getInitials(cert.recipient_name)}
+                                </div>
+                                <div className="min-w-0">
+                                  <p className="font-extrabold text-[#0f2925] truncate max-w-[190px]">{cert.recipient_name}</p>
+                                  <p className="text-[10px] font-bold text-slate-500 truncate max-w-[190px]">
+                                    <span className={isLeader ? 'text-amber-700' : 'text-[#095c54]'}>
+                                      {isLeader ? 'Community Head' : 'Citizen Volunteer'}
+                                    </span>
+                                    {cert.community_name ? ` · ${cert.community_name}` : ''}
+                                  </p>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-3 align-middle">
+                              <div className="space-y-1">
+                                {cert.attendance_status === 'absent' ? (
+                                  <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-rose-50 text-rose-700 border border-rose-200">
+                                    <span className="w-1.5 h-1.5 rounded-full bg-rose-500" />
+                                    Absent
+                                  </span>
+                                ) : isLeader ? (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-amber-50 text-amber-800 border border-amber-200">
+                                    <Award className="w-3 h-3 text-amber-600" />
+                                    Organizer
+                                  </span>
+                                ) : (
+                                  <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase bg-emerald-50 text-emerald-800 border border-emerald-200">
+                                    <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                                    Present
+                                  </span>
+                                )}
+                                <div className="flex items-center gap-1 text-[10px] font-semibold text-slate-500">
+                                  <ShieldCheck className="w-3 h-3 text-emerald-600 shrink-0" />
+                                  <span>{cert.digital_signature ? 'Digitally Signed' : 'QR Verified'}</span>
+                                </div>
+                              </div>
+                            </td>
+                            <td className="py-3.5 px-3 align-middle text-slate-700 font-semibold">
                               {cert.issued_at
                                 ? new Date(cert.issued_at).toLocaleDateString('en-IN', {
                                     day: '2-digit',
@@ -1276,12 +1371,21 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                                   })
                                 : 'Today'}
                             </td>
-                            <td className="py-3 px-4 text-right">
+                            <td className="py-3.5 pl-3 pr-5 text-right align-middle whitespace-nowrap">
                               <div className="inline-flex items-center gap-1.5 justify-end">
                                 <button
                                   type="button"
+                                  onClick={() => setSelectedCertId(cert.id)}
+                                  className="px-3 py-1.5 rounded-xl bg-[#e6f4f1] hover:bg-[#095c54] text-[#095c54] hover:text-white text-[11px] font-extrabold inline-flex items-center gap-1 transition"
+                                  title="View Certificate"
+                                >
+                                  <Eye className="w-3.5 h-3.5" />
+                                  <span>View</span>
+                                </button>
+                                <button
+                                  type="button"
                                   onClick={() => setSharingCert(cert)}
-                                  className="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-[#0a66c2] text-[#0a66c2] hover:text-white border border-blue-200 text-xs font-bold inline-flex items-center gap-1 transition shadow-2xs"
+                                  className="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-[#0a66c2] text-[#0a66c2] hover:text-white border border-blue-200/80 text-[11px] font-extrabold inline-flex items-center gap-1 transition"
                                   title="Share certificate with LinkedIn post preview"
                                 >
                                   <Share2 className="w-3.5 h-3.5" />
@@ -1289,23 +1393,33 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                                 </button>
                                 <button
                                   type="button"
-                                  onClick={() => setSelectedCertId(cert.id)}
-                                  className="px-3.5 py-1.5 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white text-xs font-extrabold inline-flex items-center gap-1.5 shadow-2xs transition"
+                                  onClick={() => printCertificate(cert)}
+                                  className="w-8 h-8 rounded-xl border border-slate-200 bg-white hover:bg-slate-100 text-slate-600 inline-flex items-center justify-center transition"
+                                  title="Print or Save PDF"
+                                  aria-label="Print certificate"
                                 >
-                                  <Award className="w-3.5 h-3.5 text-amber-300" />
-                                  <span>View Certificate</span>
+                                  <Printer className="w-3.5 h-3.5" />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => downloadCertificateHtml(cert)}
+                                  className="w-8 h-8 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white inline-flex items-center justify-center shadow-2xs transition"
+                                  title="Download HTML certificate"
+                                  aria-label="Download certificate"
+                                >
+                                  <Download className="w-3.5 h-3.5" />
                                 </button>
                               </div>
                             </td>
                           </tr>
-                            );
-                          })}
+                          );
+                        })}
                       </tbody>
                     </table>
                   </div>
                   <TablePagination
                     currentPage={certPage}
-                    totalItems={certificates.length}
+                    totalItems={filteredDriveCerts.length}
                     pageSize={tablePageSize}
                     onPageChange={setCertPage}
                     itemLabel="certificates"
@@ -1358,7 +1472,8 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
                   />
                 )}
               </div>
-            ) : (
+              );
+            })() : (
               isCompleted && (
                 <div className="p-10 text-center bg-[#f7f9f8] rounded-2xl border border-dashed border-slate-300 space-y-2">
                   <Award className="w-10 h-10 text-amber-500 mx-auto" />

@@ -2059,7 +2059,7 @@ export class DbRepository {
   // COMMUNITY HEAD DASHBOARD REPOSITORY METHODS
   // =========================================================================
 
-  public static async getCommunityByUserId(userId: string): Promise<Community | null> {
+  public static async getCommunityByUserId(userId: string, userHint?: { phone?: string; email?: string; username?: string }): Promise<Community | null> {
     if (isDbConnected()) {
       try {
         let res = await pool.query(`
@@ -2070,6 +2070,18 @@ export class DbRepository {
           ORDER BY (c.created_by = $1) DESC
           LIMIT 1
         `, [this.isValidUUID(userId) ? userId : 'c0000000-0000-0000-0000-000000000099']);
+
+        if (res.rows.length === 0 && userHint && (userHint.phone || userHint.email || userHint.username)) {
+          res = await pool.query(`
+            SELECT c.*, COALESCE(p.full_name, c.head_name) as head_name
+            FROM communities c
+            LEFT JOIN profiles p ON p.id = c.created_by
+            WHERE ($1::text IS NOT NULL AND (c.phone = $1 OR c.contact_phone = $1))
+               OR ($2::text IS NOT NULL AND (LOWER(c.email) = LOWER($2) OR LOWER(c.contact_email) = LOWER($2)))
+               OR ($3::text IS NOT NULL AND LOWER(c.username) = LOWER($3))
+            LIMIT 1
+          `, [userHint.phone || null, userHint.email || null, userHint.username || null]);
+        }
 
         if (res.rows.length === 0 && (!userId || userId === 'c0000000-0000-0000-0000-000000000099')) {
           // Fallback to primary community for default demo evaluator seed only
@@ -2207,17 +2219,17 @@ export class DbRepository {
     limit?: number;
   } = {}): Promise<{ activities: CommunityActivity[]; total: number }> {
     const page = Math.max(1, params.page || 1);
-    const limit = Math.max(1, Math.min(100, params.limit || 50));
+    const limit = Math.max(1, Math.min(200, params.limit || 100));
     const offset = (page - 1) * limit;
 
     if (isDbConnected()) {
       try {
         let query = `
-          SELECT a.*, c.community_name,
+          SELECT a.*, COALESCE(c.community_name, 'Community Organization') as community_name,
             (SELECT COUNT(*) FROM activity_registrations r WHERE r.activity_id = a.id AND r.registration_status = 'registered') as registered_count,
             (SELECT COUNT(*) FROM activity_registrations r WHERE r.activity_id = a.id AND r.attendance_status = 'present') as verified_participants_count
           FROM community_activities a
-          JOIN communities c ON c.id = a.community_id
+          LEFT JOIN communities c ON c.id = a.community_id
           WHERE 1=1
         `;
         const values: any[] = [];
@@ -2245,8 +2257,8 @@ export class DbRepository {
         const countRes = await pool.query(countQuery, values);
         const total = parseInt(countRes.rows[0]?.count || '0');
 
-        // Paginated records
-        query += ` ORDER BY a.proposed_start_at DESC LIMIT $${idx++} OFFSET $${idx++}`;
+        // Paginated records (newest created / proposed first)
+        query += ` ORDER BY COALESCE(a.created_at, a.proposed_start_at) DESC, a.proposed_start_at DESC LIMIT $${idx++} OFFSET $${idx++}`;
         values.push(limit, offset);
 
         const res = await pool.query(query, values);
@@ -2259,6 +2271,9 @@ export class DbRepository {
 
     // Fallback store
     let acts = store.communityActivities || [];
+    if (communityId && this.isValidUUID(communityId)) {
+      acts = acts.filter(a => a.community_id === communityId);
+    }
     if (params.status && params.status !== 'all') {
       acts = acts.filter(a => a.approval_status === params.status || a.publication_status === params.status);
     }
@@ -2346,27 +2361,51 @@ export class DbRepository {
         const normEnd = this.normalizeDateWithIST(data.proposed_end_at) || new Date(Date.now() + 86400000 + 10800000).toISOString();
         const isNmcOfficial = (data as any).is_nmc_official_drive === true;
         const requiresAttendance = (data as any).requires_attendance !== false;
+        const wardNum = Number(data.ward_number || 3) || 3;
+        const normalizedWardId = `ward-${String(wardNum).padStart(2, '0')}`;
+
+        // Ensure valid community_id exists in communities table to satisfy FK
+        let targetCommunityId = this.isValidUUID(data.community_id)
+          ? data.community_id!
+          : (isNmcOfficial ? 'b0000000-0000-0000-0000-000000000099' : 'b0000000-0000-0000-0000-000000000001');
+        const commExists = await pool.query(`SELECT id FROM communities WHERE id = $1 LIMIT 1`, [targetCommunityId]).catch(() => ({ rows: [] as any[] }));
+        if (commExists.rows.length === 0) {
+          const anyComm = await pool.query(`SELECT id FROM communities LIMIT 1`).catch(() => ({ rows: [] as any[] }));
+          if (anyComm.rows.length > 0) {
+            targetCommunityId = anyComm.rows[0].id;
+          }
+        }
+
+        const safeTitle = String(data.title || 'Untitled Community Activity').trim().slice(0, 200);
+        const safeShortDesc = String(data.short_description || data.detailed_description || 'Cleanliness drive in Navsari').trim().slice(0, 300);
+        const safeDetailedDesc = String(data.detailed_description || data.short_description || 'Comprehensive cleanliness activity with volunteer participation.').trim();
+        const safeCategory = String(data.activity_category || (data as any).activity_type || (isNmcOfficial ? 'Public Awareness Rally' : 'Public Area Cleaning')).trim().slice(0, 60);
+        const safeWardName = String(data.ward_name || `Ward ${wardNum}`).trim().slice(0, 100);
+        const safeAddress = String(data.address || (data as any).target_area || 'Navsari Municipal Area').trim();
+        const rawLandmark = data.landmark || (data as any).meeting_point || null;
+        const safeLandmark = rawLandmark ? String(rawLandmark).trim().slice(0, 150) : null;
+        const safeCreatedBy = this.isValidUUID(data.created_by) ? data.created_by! : 'c0000000-0000-0000-0000-000000000099';
 
         const values = [
-          data.community_id || (isNmcOfficial ? 'b0000000-0000-0000-0000-000000000099' : 'b0000000-0000-0000-0000-000000000001'),
-          data.title || 'Untitled Community Activity',
-          data.short_description || 'Cleanliness drive in Navsari',
-          data.detailed_description || 'Comprehensive cleanliness activity with volunteer participation.',
-          data.activity_category || (data as any).activity_type || (isNmcOfficial ? 'Public Awareness Rally' : 'Public Area Cleaning'),
+          targetCommunityId,
+          safeTitle,
+          safeShortDesc,
+          safeDetailedDesc,
+          safeCategory,
           JSON.stringify(data.objectives || []),
           JSON.stringify(data.expected_outcomes || []),
-          data.instructions || (data as any).volunteer_instructions || (isNmcOfficial ? 'Open to all citizens and families. Gather at starting point.' : 'Report on time with safety gloves.'),
+          String(data.instructions || (data as any).volunteer_instructions || (isNmcOfficial ? 'Open to all citizens and families. Gather at starting point.' : 'Report on time with safety gloves.')).trim(),
           JSON.stringify(data.equipment_requirements || (data as any).equipment_needed || []),
-          data.safety_guidelines || 'Follow team supervisor instructions.',
+          String(data.safety_guidelines || 'Follow team supervisor instructions.').trim(),
           JSON.stringify(data.faq || []),
           data.cover_image_path || 'https://images.unsplash.com/photo-1618477461853-cf6ed80faba5?auto=format&fit=crop&w=1200&q=80',
-          data.ward_id || `ward-${String(data.ward_number || 3).padStart(2, '0')}`,
-          data.ward_number || 3,
-          data.ward_name || `Ward ${data.ward_number || 3}`,
+          normalizedWardId,
+          wardNum,
+          safeWardName,
           actLat || 20.9470,
           actLng || 72.9280,
-          data.address || (data as any).target_area || 'Navsari Municipal Area',
-          data.landmark || (data as any).meeting_point || null,
+          safeAddress,
+          safeLandmark,
           normStart,
           normEnd,
           data.registration_open_at || new Date().toISOString(),
@@ -2377,12 +2416,12 @@ export class DbRepository {
           data.minimum_participants || 10,
           data.waiting_list_enabled ?? true,
           data.registration_requires_approval ?? false,
-          data.publication_status || (isNmcOfficial ? 'published' : 'draft'),
-          data.approval_status || (isNmcOfficial ? 'approved' : 'draft'),
-          data.registration_status || (isNmcOfficial ? 'open' : 'not_open'),
-          data.event_status || 'upcoming',
-          data.evidence_status || 'not_submitted',
-          this.isValidUUID(data.created_by) ? data.created_by : 'c0000000-0000-0000-0000-000000000099',
+          String(data.publication_status || (isNmcOfficial ? 'published' : 'draft')).slice(0, 30),
+          String(data.approval_status || (isNmcOfficial ? 'approved' : 'pending_officer_review')).slice(0, 40),
+          String(data.registration_status || (isNmcOfficial ? 'open' : 'not_open')).slice(0, 30),
+          String(data.event_status || 'upcoming').slice(0, 30),
+          String(data.evidence_status || 'not_submitted').slice(0, 30),
+          safeCreatedBy,
           linkedProblemId
         ];
 
@@ -2399,7 +2438,7 @@ export class DbRepository {
 
         // If approved or NMC official, immediately upsert to cleanliness_drives
         if (mapped.approval_status === 'approved' || isNmcOfficial) {
-          const wardId = mapped.ward_id || `ward-0${mapped.ward_number || 3}`;
+          const wardId = mapped.ward_id || normalizedWardId;
           const locName = mapped.address || mapped.landmark || 'Navsari Civic Area';
           const orgName = isNmcOfficial ? 'Navsari Municipal Corporation (NMC)' : (mapped.community_name || 'Community Action Team');
           await pool.query(`
@@ -2433,10 +2472,11 @@ export class DbRepository {
         return mapped;
       } catch (err: any) {
         console.error('[DB REPO ERROR - createCommunityActivity]:', err.message);
+        throw new Error(`Failed to save cleanliness drive: ${err.message}`);
       }
     }
 
-    // Fallback store
+    // Fallback store (only used when PostgreSQL is offline)
     const newAct: CommunityActivity = {
       id: `act-${Date.now()}`,
       community_id: data.community_id || 'b0000000-0000-0000-0000-000000000001',
@@ -2452,23 +2492,23 @@ export class DbRepository {
       safety_guidelines: data.safety_guidelines || 'Stay safe and follow instructions.',
       faq: data.faq || [],
       cover_image_path: data.cover_image_path || 'https://images.unsplash.com/photo-1618477461853-cf6ed80faba5?auto=format&fit=crop&w=1200&q=80',
-      ward_id: data.ward_id || 'ward-03',
+      ward_id: data.ward_id || `ward-${String(data.ward_number || 3).padStart(2, '0')}`,
       ward_number: data.ward_number || 3,
-      ward_name: data.ward_name || 'Ward 3 - Dudhiya Talao',
+      ward_name: data.ward_name || `Ward ${data.ward_number || 3} - Navsari`,
       latitude: data.latitude || 20.9315,
       longitude: data.longitude || 72.9280,
-      address: data.address || 'Dudhiya Talao Road, Navsari',
-      landmark: data.landmark || 'Near Garden Gate',
+      address: data.address || (data as any).target_area || 'Dudhiya Talao Road, Navsari',
+      landmark: data.landmark || (data as any).meeting_point || 'Near Garden Gate',
       proposed_start_at: data.proposed_start_at || new Date(Date.now() + 86400000).toISOString(),
       proposed_end_at: data.proposed_end_at || new Date(Date.now() + 97200000).toISOString(),
       registration_open_at: data.registration_open_at || new Date().toISOString(),
       registration_close_at: data.registration_close_at || new Date(Date.now() + 86400000).toISOString(),
-      maximum_participants: data.maximum_participants || 50,
+      maximum_participants: data.maximum_participants || (data as any).max_capacity || 50,
       minimum_participants: data.minimum_participants || 10,
       waiting_list_enabled: data.waiting_list_enabled ?? true,
       registration_requires_approval: data.registration_requires_approval ?? false,
-      publication_status: (data.publication_status as any) || 'submitted',
-      approval_status: (data.approval_status as any) || 'submitted',
+      publication_status: (data.publication_status as any) || 'draft',
+      approval_status: (data.approval_status as any) || 'pending_officer_review',
       registration_status: (data.registration_status as any) || 'not_open',
       event_status: (data.event_status as any) || 'upcoming',
       evidence_status: (data.evidence_status as any) || 'not_submitted',
@@ -2481,24 +2521,26 @@ export class DbRepository {
     if (!store.communityActivities) store.communityActivities = [];
     store.communityActivities.unshift(newAct);
 
-    // Also mirror to store.drives so Citizen dashboard sees it
-    store.drives.unshift({
-      id: newAct.id,
-      title: newAct.title,
-      description: newAct.short_description,
-      ward_id: newAct.ward_id || 'ward-03',
-      ward_name: newAct.ward_name,
-      location_name: newAct.address,
-      start_time: newAct.proposed_start_at,
-      end_time: newAct.proposed_end_at,
-      registration_deadline: newAct.registration_close_at,
-      status: 'upcoming',
-      max_volunteers: newAct.maximum_participants,
-      registered_volunteers_count: 0,
-      organiser_name: newAct.community_name || 'Navsari Green Warriors RWA',
-      banner_url: newAct.cover_image_path,
-      is_registered: false
-    });
+    // Only mirror to store.drives when officially approved/published
+    if (['approved', 'ward_approved', 'nmc_admin_approved'].includes(String(newAct.approval_status))) {
+      store.drives.unshift({
+        id: newAct.id,
+        title: newAct.title,
+        description: newAct.short_description,
+        ward_id: newAct.ward_id || 'ward-03',
+        ward_name: newAct.ward_name,
+        location_name: newAct.address,
+        start_time: newAct.proposed_start_at,
+        end_time: newAct.proposed_end_at,
+        registration_deadline: newAct.registration_close_at,
+        status: 'upcoming',
+        max_volunteers: newAct.maximum_participants,
+        registered_volunteers_count: 0,
+        organiser_name: newAct.community_name || 'Navsari Green Warriors RWA',
+        banner_url: newAct.cover_image_path,
+        is_registered: false
+      });
+    }
 
     return newAct;
   }
@@ -2684,6 +2726,18 @@ export class DbRepository {
       } catch (err: any) {
         console.error('[DB REPO ERROR - changeActivityStatus]:', err.message);
       }
+    }
+
+    // Fallback / memory store sync
+    const memAct = (store.communityActivities || []).find(a => a.id === id);
+    if (memAct) {
+      if (updates.publication_status) memAct.publication_status = updates.publication_status as any;
+      if (updates.approval_status) memAct.approval_status = updates.approval_status as any;
+      if (updates.registration_status) memAct.registration_status = updates.registration_status as any;
+      if (updates.event_status) memAct.event_status = updates.event_status as any;
+      if (updates.evidence_status) memAct.evidence_status = updates.evidence_status as any;
+      memAct.updated_at = new Date().toISOString();
+      return memAct;
     }
     return null;
   }
@@ -7954,12 +8008,12 @@ export class DbRepository {
             cp.id as problem_id, cp.title as problem_title, cp.action_plan as problem_action_plan,
             COALESCE(cp.allow_multiple_orgs, TRUE) as problem_allow_multiple_orgs,
             cp.status as problem_status,
-            (SELECT COUNT(*) FROM community_activities ca2 WHERE ca2.linked_problem_id::text = a.linked_problem_id::text AND ca2.linked_problem_id IS NOT NULL AND ca2.approval_status IN ('pending_officer_review', 'ward_review', 'pending', 'changes_requested')) as sibling_pending_count,
+            (SELECT COUNT(*) FROM community_activities ca2 WHERE ca2.linked_problem_id::text = a.linked_problem_id::text AND ca2.linked_problem_id IS NOT NULL AND ca2.approval_status IN ('pending_officer_review', 'ward_review', 'pending', 'submitted', 'changes_requested')) as sibling_pending_count,
             (SELECT COUNT(*) FROM community_activities ca3 WHERE ca3.linked_problem_id::text = a.linked_problem_id::text AND ca3.linked_problem_id IS NOT NULL AND ca3.approval_status IN ('approved', 'ward_approved')) as sibling_approved_count
           FROM community_activities a
           LEFT JOIN communities c ON c.id = a.community_id
           LEFT JOIN community_problems cp ON (cp.id::text = a.linked_problem_id::text OR cp.linked_activity_id::text = a.id::text)
-          WHERE a.approval_status IN ('pending_officer_review', 'ward_review', 'pending', 'changes_requested')
+          WHERE a.approval_status IN ('pending_officer_review', 'ward_review', 'pending', 'submitted', 'changes_requested')
         `;
         const vals: any[] = [];
         if (wardArr.length > 0) {

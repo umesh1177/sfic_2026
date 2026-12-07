@@ -37,13 +37,13 @@ export class CommunityHeadController {
   public static async getActivities(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const userId = req.user?.id || 'c0000000-0000-0000-0000-000000000099';
-      const community = await DbRepository.getCommunityByUserId(userId);
+      const community = await DbRepository.getCommunityByUserId(userId, req.user);
       const communityId = community?.id || 'b0000000-0000-0000-0000-000000000001';
 
       const status = req.query.status as string;
       const search = req.query.search as string;
       const page = parseInt((req.query.page as string) || '1');
-      const limit = parseInt((req.query.limit as string) || '15');
+      const limit = parseInt((req.query.limit as string) || '100');
 
       const result = await DbRepository.getCommunityActivities(communityId, { status, search, page, limit });
       res.status(200).json({
@@ -78,12 +78,12 @@ export class CommunityHeadController {
   public static async createActivity(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const userId = req.user?.id || 'c0000000-0000-0000-0000-000000000099';
-      const community = await DbRepository.getCommunityByUserId(userId);
+      const community = await DbRepository.getCommunityByUserId(userId, req.user);
       const communityId = community?.id || 'b0000000-0000-0000-0000-000000000001';
 
       // Ward resolution: respect explicitly passed ward_number first!
       let wardNumber = req.body.ward_number ? Number(req.body.ward_number) : undefined;
-      let wardId = req.body.ward_id || (wardNumber ? `ward-0${wardNumber}` : undefined);
+      let wardId = req.body.ward_id || (wardNumber ? `ward-${String(wardNumber).padStart(2, '0')}` : undefined);
       let wardName = req.body.ward_name || (wardNumber ? `Ward ${wardNumber}` : undefined);
 
       if (!wardNumber && req.body.latitude && req.body.longitude) {
@@ -95,7 +95,7 @@ export class CommunityHeadController {
 
       if (!wardNumber) {
         wardNumber = community?.ward_number || 3;
-        wardId = `ward-0${wardNumber}`;
+        wardId = `ward-${String(wardNumber).padStart(2, '0')}`;
         wardName = `Ward ${wardNumber}`;
       }
 
@@ -185,10 +185,24 @@ export class CommunityHeadController {
 
       const activity = await DbRepository.changeActivityStatus(
         id,
-        { approval_status: 'ward_review' },
+        { approval_status: 'pending_officer_review', publication_status: 'draft' },
         userId,
         'Submitted by Community Head for official Ward Officer approval'
       );
+
+      if (!activity) {
+        res.status(404).json({ success: false, error: 'Activity not found' });
+        return;
+      }
+
+      const wardNum = activity.ward_number || 3;
+      await DbRepository.createNotification(
+        `ward-officer-${wardNum}`,
+        'New Cleanliness Drive Proposed',
+        `"${activity.title}" in Ward ${wardNum} has been submitted for your review and approval.`,
+        activity.id,
+        'drive_submitted'
+      ).catch(() => {});
 
       res.status(200).json({
         success: true,

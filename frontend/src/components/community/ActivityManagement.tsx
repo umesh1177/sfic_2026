@@ -53,7 +53,7 @@ import { checkTextForAbuse } from '../../utils/moderation.js';
 
 interface ActivityManagementProps {
   activities: CommunityActivity[];
-  onRefreshActivities: () => void;
+  onRefreshActivities: () => void | Promise<void>;
   onSelectActivityForRegistrations?: (id: string) => void;
   onSelectActivityForEvidence?: (id: string) => void;
   onSelectActivityForApprovals?: (id: string) => void;
@@ -62,6 +62,8 @@ interface ActivityManagementProps {
   onClearSelectedActivity?: () => void;
   initialSubTab?: 'registrations' | 'questions' | 'evidence';
   initialLinkedProblem?: CommunityProblem | null;
+  communityWardNumber?: number;
+  onWizardClosed?: () => void;
 }
 
 export const ActivityManagement: React.FC<ActivityManagementProps> = ({
@@ -71,7 +73,9 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
   selectedActivityId: propSelectedActivityId,
   onClearSelectedActivity,
   initialSubTab = 'registrations',
-  initialLinkedProblem = null
+  initialLinkedProblem = null,
+  communityWardNumber,
+  onWizardClosed
 }) => {
   const [filterStatus, setFilterStatus] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState<string>('');
@@ -303,7 +307,8 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
   const [aiLoading, setAiLoading] = useState<boolean>(false);
 
   // Wizard Form State
-  const [wizardForm, setWizardForm] = useState({
+  const defaultWardNum = communityWardNumber || 3;
+  const buildDefaultWizardForm = (wardNum = defaultWardNum) => ({
     title: '',
     activity_type: 'cleanliness_drive',
     short_description: '',
@@ -317,15 +322,23 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
     meeting_point: '',
     latitude: 20.9467,
     longitude: 72.9279,
-    ward_id: 'ward-03',
-    ward_number: 3,
-    ward_name: 'Ward 3 - Dudhiya Talao',
+    ward_id: `ward-${String(wardNum).padStart(2, '0')}`,
+    ward_number: wardNum,
+    ward_name: `Ward ${wardNum} - Navsari`,
     target_volunteers: 30,
     max_capacity: 500,
     auto_close_on_full: true,
     waitlist_allowed: true,
     save_as_draft: false
   });
+  const [wizardForm, setWizardForm] = useState(() => buildDefaultWizardForm(defaultWardNum));
+
+  useEffect(() => {
+    if (initialOpenCreateWizard) {
+      setShowWizard(true);
+      setWizardStep(1);
+    }
+  }, [initialOpenCreateWizard]);
 
   // Edit Approved Activity Modal State (Update start/end datetime & description fields only)
   const [editingApprovedAct, setEditingApprovedAct] = useState<CommunityActivity | null>(null);
@@ -953,17 +966,18 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
   }, [initialLinkedProblem]);
 
   const applyProblemToForm = (prob: CommunityProblem) => {
+    const wn = prob.ward_number || communityWardNumber || 3;
     setSelectedProblemId(prob.id);
     setWizardForm(prev => ({
       ...prev,
-      title: prob.title,
-      target_area: prob.location_name || prob.address,
-      meeting_point: prob.address || prob.location_name,
-      ward_number: prob.ward_number || 3,
-      ward_name: prob.ward_name || `Ward ${prob.ward_number || 3}`,
-      ward_id: `ward-0${prob.ward_number || 3}`,
-      short_description: prob.description,
-      detailed_description: `${prob.description}\n\nRecommended Action Plan by Ward Officer:\n${prob.action_plan}`,
+      title: (prob.title || '').slice(0, 200),
+      target_area: prob.location_name || prob.address || '',
+      meeting_point: prob.address || prob.location_name || '',
+      ward_number: wn,
+      ward_name: prob.ward_name || `Ward ${wn}`,
+      ward_id: `ward-${String(wn).padStart(2, '0')}`,
+      short_description: (prob.description || '').slice(0, 290),
+      detailed_description: `${prob.description || ''}\n\nRecommended Action Plan by Ward Officer:\n${prob.action_plan || ''}`,
       equipment_needed: prob.suggested_equipment && prob.suggested_equipment.length > 0 ? prob.suggested_equipment : prev.equipment_needed,
       target_volunteers: prob.estimated_volunteers_needed || 30,
       max_capacity: Math.max(50, (prob.estimated_volunteers_needed || 30) * 3),
@@ -1047,29 +1061,31 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
   };
 
   const handleSubmitWizard = async (asDraft = false) => {
-    if (!wizardForm.title || !wizardForm.target_area) {
-      alert('Please fill out all required fields.');
+    const resolvedArea = (wizardForm.target_area || wizardForm.meeting_point || '').trim();
+    if (!wizardForm.title.trim() || !resolvedArea) {
+      alert('Please enter both Activity Title and Target Cleanliness Area.');
       return;
     }
 
     try {
       setIsSubmitting(true);
+      const wn = Number(wizardForm.ward_number) || communityWardNumber || 3;
       const payload = {
-        title: wizardForm.title,
+        title: wizardForm.title.trim().slice(0, 200),
         activity_type: wizardForm.activity_type,
-        short_description: wizardForm.short_description,
-        detailed_description: wizardForm.detailed_description,
+        short_description: (wizardForm.short_description || wizardForm.detailed_description || `Cleanliness drive at ${resolvedArea}`).trim().slice(0, 290),
+        detailed_description: (wizardForm.detailed_description || wizardForm.short_description || `Community cleanliness drive at ${resolvedArea}.`).trim(),
         volunteer_instructions: wizardForm.volunteer_instructions,
         equipment_needed: wizardForm.equipment_needed,
         proposed_start_at: wizardForm.proposed_start_at ? toISTIso(wizardForm.proposed_start_at) : new Date(Date.now() + 86400000 * 3).toISOString(),
         proposed_end_at: wizardForm.proposed_end_at ? toISTIso(wizardForm.proposed_end_at) : new Date(Date.now() + 86400000 * 3 + 10800000).toISOString(),
-        target_area: wizardForm.target_area,
-        meeting_point: wizardForm.meeting_point || wizardForm.target_area,
+        target_area: resolvedArea,
+        meeting_point: (wizardForm.meeting_point || resolvedArea).trim().slice(0, 150),
         latitude: wizardForm.latitude,
         longitude: wizardForm.longitude,
-        ward_id: wizardForm.ward_id,
-        ward_number: wizardForm.ward_number,
-        ward_name: wizardForm.ward_name,
+        ward_id: `ward-${String(wn).padStart(2, '0')}`,
+        ward_number: wn,
+        ward_name: wizardForm.ward_name || `Ward ${wn} - Navsari`,
         target_volunteers: Number(wizardForm.target_volunteers) || 30,
         max_capacity: Number(wizardForm.max_capacity) || 500,
         auto_close_on_full: wizardForm.auto_close_on_full,
@@ -1080,15 +1096,22 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
 
       await api.createCommunityActivity(payload);
       setShowWizard(false);
+      setViewingActivityId(null);
+      setSelectedProblemId('');
+      setWizardForm(buildDefaultWizardForm(communityWardNumber || 3));
+      onWizardClosed?.();
+      setFilterStatus(asDraft ? 'draft' : 'pending');
       setActionMessage({
         type: 'success',
         text: asDraft
           ? 'Drive saved as draft.'
-          : 'Cleanliness Drive submitted successfully for NMC Ward Officer inspection!'
+          : `Cleanliness Drive submitted to Ward ${wn} Officer for approval! Now visible in Under Review.`
       });
-      onRefreshActivities();
+      await Promise.resolve(onRefreshActivities());
     } catch (err: any) {
-      setActionMessage({ type: 'error', text: err.message || 'Failed to submit activity.' });
+      const msg = err.message || 'Failed to submit activity.';
+      setActionMessage({ type: 'error', text: msg });
+      alert(msg);
     } finally {
       setIsSubmitting(false);
     }
@@ -1356,7 +1379,10 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
                   </h2>
                 </div>
                 <button
-                  onClick={() => setShowWizard(false)}
+                  onClick={() => {
+                    setShowWizard(false);
+                    onWizardClosed?.();
+                  }}
                   className="w-8 h-8 rounded-full bg-slate-200 hover:bg-slate-300 text-slate-600 flex items-center justify-center transition"
                 >
                   <X className="w-4 h-4" />
@@ -1660,8 +1686,12 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
                   <button
                     type="button"
                     onClick={() => {
-                      if (wizardStep === 1 && !wizardForm.title) {
+                      if (wizardStep === 1 && !wizardForm.title.trim()) {
                         alert('Please enter an activity title.');
+                        return;
+                      }
+                      if (wizardStep === 3 && !wizardForm.target_area.trim()) {
+                        alert('Please enter the Target Cleanliness Area.');
                         return;
                       }
                       setWizardStep(prev => prev + 1);
@@ -2950,12 +2980,18 @@ export const ActivityManagement: React.FC<ActivityManagementProps> = ({
                       <div className="flex justify-end pt-2">
                         <button
                           onClick={async () => {
-                            await api.submitActivityForApproval(act.id, 'Submitted for NMC approval');
-                            setActionMessage({
-                              type: 'success',
-                              text: `Drive submitted to Ward ${act.ward_number || 3} Officer for review!`
-                            });
-                            onRefreshActivities();
+                            try {
+                              await api.submitActivityForApproval(act.id, 'Submitted for NMC approval');
+                              setViewingActivityId(null);
+                              setFilterStatus('pending');
+                              setActionMessage({
+                                type: 'success',
+                                text: `Drive submitted to Ward ${act.ward_number || 3} Officer for review! Now visible in Under Review.`
+                              });
+                              await Promise.resolve(onRefreshActivities());
+                            } catch (err: any) {
+                              setActionMessage({ type: 'error', text: err.message || 'Failed to submit drive for approval.' });
+                            }
                           }}
                           className="btn-primary-custom px-4 py-2 rounded-xl text-xs font-extrabold flex items-center gap-2 shadow-xs"
                         >

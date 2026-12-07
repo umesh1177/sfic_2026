@@ -57,6 +57,7 @@ export const CitizenCertificatesView: React.FC<CitizenCertificatesViewProps> = (
         certificates={certificates}
         loading={loading}
         onRefresh={fetchCertificates}
+        onExploreDrives={onExploreDrives}
         role="citizen"
         title={t.nav_certificates || 'My Verified Certificates'}
         subtitle="Official QR-verified certificates issued by Navsari Municipal Corporation for cleanliness drive participation and civic leadership."
