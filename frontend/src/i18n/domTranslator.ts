@@ -305,6 +305,8 @@ const UI_PHRASES: Record<string, { gu: string; hi: string }> = {
   '5. Worker & Officer Management': { gu: '5. કામદાર અને ઓફિસર મેનેજમેન્ટ', hi: '5. कर्मचारी एवं अधिकारी प्रबंधन' },
   '6. Set Boundary & Geofencing': { gu: '6. સીમા અને જીઓફેન્સિંગ સેટ કરો', hi: '6. सीमा और जियोफेंसिंग सेट करें' },
   '7. Manage Categories & SLA': { gu: '7. શ્રેણીઓ અને SLA મેનેજ કરો', hi: '7. श्रेणियाँ और SLA प्रबंधित करें' },
+  '9. Navsari Map': { gu: '9. નવસારી નકશો', hi: '9. नवसारी मानचित्र' },
+  'Navsari Map': { gu: 'નવસારી નકશો', hi: 'नवसारी मानचित्र' },
   'Ward Analysis': { gu: 'વોર્ડ વિશ્લેષણ', hi: 'वार्ड विश्लेषण' },
   'Ward Analysis & Deep Inspection': { gu: 'વોર્ડ વિશ્લેષણ અને ઊંડાણપૂર્વક તપાસ', hi: 'वार्ड विश्लेषण एवं गहन निरीक्षण' },
   'Overview & Categories': { gu: 'ઝાંખી અને શ્રેણીઓ', hi: 'सारांश और श्रेणियाँ' },

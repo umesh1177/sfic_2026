@@ -1992,6 +1992,18 @@ class ApiService {
     return this.request<{ success: boolean; data: any }>(`/admin/complaints/${complaintId}/tracking`);
   }
 
+  async getAdminNavsariMap() {
+    return this.request<{
+      success: boolean;
+      data: {
+        city_boundary: [number, number][];
+        wards: any[];
+        complaints: any[];
+        categories: any[];
+      };
+    }>('/admin/navsari-map');
+  }
+
   // --- PWA WEB PUSH NOTIFICATIONS ---
   async getVapidPublicKey() {
     return this.request<{ success: boolean; data: { publicKey: string } }>('/push/vapid-public-key');

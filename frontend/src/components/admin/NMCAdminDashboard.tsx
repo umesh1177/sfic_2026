@@ -15,7 +15,8 @@ import {
   Bell,
   Sparkles,
   ExternalLink,
-  MessageSquareHeart
+  MessageSquareHeart,
+  MapPin
 } from 'lucide-react';
 import { CitizenFeedbackView } from '../common/CitizenFeedbackView.js';
 import { Profile } from '../../types/index.js';
@@ -30,6 +31,7 @@ import { WardOfficerManagement } from './WardOfficerManagement.js';
 import { StaffManagement } from './StaffManagement.js';
 import { BoundaryManagement } from './BoundaryManagement.js';
 import { CategoryManagement } from './CategoryManagement.js';
+import { NavsariMap } from './NavsariMap.js';
 
 interface NMCAdminDashboardProps {
   user: Profile | null;
@@ -62,7 +64,8 @@ export const NMCAdminDashboard: React.FC<NMCAdminDashboardProps> = ({
     { id: 'staff', label: '5. Worker & Officer Management', icon: Users },
     { id: 'boundaries', label: '6. Set Boundary & Geofencing', icon: Compass },
     { id: 'categories', label: '7. Manage Categories & SLA', icon: Tags },
-    { id: 'citizen_feedback', label: '8. Citizen Feedback Reviews', icon: MessageSquareHeart }
+    { id: 'citizen_feedback', label: '8. Citizen Feedback Reviews', icon: MessageSquareHeart },
+    { id: 'navsari_map', label: '9. Navsari Map', icon: MapPin }
   ];
 
   const handleNavigateToBoundary = (wardNum?: number) => {
@@ -327,6 +330,10 @@ export const NMCAdminDashboard: React.FC<NMCAdminDashboardProps> = ({
           {activeTab === 'citizen_feedback' && (
             <CitizenFeedbackView lang={lang} />
           )}
+
+          {activeTab === 'navsari_map' && (
+            <NavsariMap lang={lang} />
+          )}
         </main>
 
         {/* Mobile Bottom Navigation (< lg) — Consistent across all 5 roles */}
@@ -359,13 +366,13 @@ export const NMCAdminDashboard: React.FC<NMCAdminDashboardProps> = ({
             <button
               onClick={() => setMobileMenuOpen(true)}
               className={`flex flex-col items-center justify-center py-1 px-1 rounded-xl transition min-w-0 ${
-                ['staff', 'boundaries', 'categories'].includes(activeTab)
+                ['staff', 'boundaries', 'categories', 'citizen_feedback', 'navsari_map'].includes(activeTab)
                   ? 'bg-[#e6f4f1] text-[#095c54]'
                   : 'text-slate-500 hover:text-slate-900'
               }`}
             >
               <Menu className="w-5 h-5 shrink-0" />
-              <span className={`text-[10px] mt-0.5 truncate max-w-full ${['staff', 'boundaries', 'categories'].includes(activeTab) ? 'font-black' : 'font-semibold'}`}>
+              <span className={`text-[10px] mt-0.5 truncate max-w-full ${['staff', 'boundaries', 'categories', 'citizen_feedback', 'navsari_map'].includes(activeTab) ? 'font-black' : 'font-semibold'}`}>
                 More
               </span>
             </button>

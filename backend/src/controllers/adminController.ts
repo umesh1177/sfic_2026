@@ -2530,4 +2530,107 @@ export class AdminController {
       res.status(500).json({ success: false, error: err.message || 'Failed to load ward-wise seasonal predictions' });
     }
   }
+
+  /**
+   * GET /api/admin/navsari-map
+   * Super Admin Citywide Navsari Map payload: all complaints across all wards, team details, wards & organic city border
+   */
+  public static async getNavsariMapData(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const [dbComplaints, dbAssignments] = await Promise.all([
+        DbRepository.getComplaints({}).catch(() => []),
+        isDbConnected()
+          ? pool
+              .query('SELECT id, complaint_id, complaint_number, task_code, team_id, team_name FROM work_assignments ORDER BY created_at DESC')
+              .then(r => r.rows || [])
+              .catch(() => [])
+          : Promise.resolve([])
+      ]);
+
+      const assignmentByComplaint = new Map<string, any>();
+      for (const wa of [...(store.workAssignments || []), ...dbAssignments]) {
+        if (wa.complaint_id && !assignmentByComplaint.has(String(wa.complaint_id))) {
+          assignmentByComplaint.set(String(wa.complaint_id), wa);
+        }
+        if (wa.complaint_number && !assignmentByComplaint.has(String(wa.complaint_number))) {
+          assignmentByComplaint.set(String(wa.complaint_number), wa);
+        }
+      }
+
+      const mergedMap = new Map<string, any>();
+      for (const sc of store.complaints || []) mergedMap.set(sc.id, sc);
+      for (const dc of dbComplaints) {
+        const existing =
+          mergedMap.get(dc.id) ||
+          (store.complaints || []).find(c => c.complaint_number === dc.complaint_number);
+        const merged = existing
+          ? { ...existing, ...dc, location: { ...existing.location, ...dc.location } }
+          : dc;
+        mergedMap.set(dc.id, merged);
+      }
+
+      const complaints = Array.from(mergedMap.values())
+        .sort(
+          (a, b) =>
+            new Date(b.submitted_at || b.created_at || 0).getTime() -
+            new Date(a.submitted_at || a.created_at || 0).getTime()
+        )
+        .map(c => {
+          const mappedAssignment =
+            assignmentByComplaint.get(String(c.id)) ||
+            assignmentByComplaint.get(String(c.complaint_number));
+          const wardNum = Number(c.location?.ward_number ?? c.ward_number ?? 3);
+          const wardObj = (store.wards || NAVSARI_WARDS).find(w => Number(w.ward_number) === wardNum);
+          return {
+            id: c.id,
+            complaint_number: c.complaint_number || 'NMC-2026-10021',
+            category_id: c.category_id,
+            category_name: c.category_name || 'Civic Cleanliness',
+            description: c.description || '',
+            status: c.status || 'submitted',
+            priority: c.priority || 'medium',
+            submitted_at: c.submitted_at || c.created_at || new Date().toISOString(),
+            image_url: c.image_url,
+            resolved_image_url: c.resolved_image_url || null,
+            ward_number: wardNum,
+            ward_name: c.location?.ward_name || wardObj?.ward_name || `Ward ${wardNum}`,
+            location: {
+              ...(c.location || {}),
+              ward_number: wardNum,
+              ward_name: c.location?.ward_name || wardObj?.ward_name || `Ward ${wardNum}`,
+              address: c.location?.address || `Ward ${wardNum}, Navsari`,
+              landmark: c.location?.landmark || ''
+            },
+            assigned_team_name: (c as any).assigned_team_name || mappedAssignment?.team_name || 'Unassigned',
+            team_id: (c as any).team_id || mappedAssignment?.team_id || null,
+            current_task_code: (c as any).current_task_code || mappedAssignment?.task_code || null,
+            reopen_count: Number((c as any).reopen_count || 0),
+            reopen_request: (c as any).reopen_request || null
+          };
+        });
+
+      const cityBoundary = store.adminBoundarySettings?.city_boundary || DEFAULT_NAVSARI_CITY_BOUNDARY;
+      const wards = (store.wards && store.wards.length > 0 ? store.wards : NAVSARI_WARDS).map(w => ({
+        id: w.id,
+        ward_number: w.ward_number,
+        ward_name: w.ward_name,
+        ward_name_gu: w.ward_name_gu,
+        ward_officer_name: w.ward_officer_name,
+        cleanliness_score: w.cleanliness_score,
+        boundary_coordinates: w.boundary_coordinates
+      }));
+
+      res.status(200).json({
+        success: true,
+        data: {
+          city_boundary: cityBoundary,
+          wards,
+          complaints,
+          categories: store.categories || []
+        }
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message || 'Failed to load Navsari map data' });
+    }
+  }
 }

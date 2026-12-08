@@ -238,8 +238,12 @@ class ComplaintsController {
             else if (ward && (isNaN(lat) || isNaN(lng) || !lat || !lng || (Math.abs(lat - 20.9325) < 0.001 && Math.abs(lng - 72.9280) < 0.001))) {
                 // If user picked a specific ward but coordinates are center of Navsari or missing, adjust to ward center
                 if (ward.boundary_coordinates && ward.boundary_coordinates.length >= 3) {
-                    lng = (ward.boundary_coordinates[0][0] + ward.boundary_coordinates[2][0]) / 2;
-                    lat = (ward.boundary_coordinates[0][1] + ward.boundary_coordinates[2][1]) / 2;
+                    const ring = ward.boundary_coordinates;
+                    const pts = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+                        ? ring.slice(0, -1)
+                        : ring;
+                    lng = pts.reduce((s, p) => s + Number(p[0]), 0) / Math.max(1, pts.length);
+                    lat = pts.reduce((s, p) => s + Number(p[1]), 0) / Math.max(1, pts.length);
                 }
                 else {
                     lat = 20.9325;

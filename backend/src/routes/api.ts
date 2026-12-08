@@ -281,6 +281,7 @@ apiRouter.post('/ward/ai-analytics/quick-action', softAuthenticate, WardOfficerC
 // NMC ADMIN DASHBOARD ROUTES (Navsari Municipal Corporation)
 // ============================================================================
 apiRouter.get('/admin/overview', softAuthenticate, AdminController.getOverview);
+apiRouter.get('/admin/navsari-map', softAuthenticate, AdminController.getNavsariMapData);
 apiRouter.get('/admin/seasonal-predictions/ward-wise', softAuthenticate, AdminController.getWardWiseSeasonalPredictions);
 apiRouter.get('/admin/ai-analytics/complaints-trend', softAuthenticate, WardOfficerController.getComplaintsTrend);
 apiRouter.get('/admin/wards', softAuthenticate, AdminController.getWards);
