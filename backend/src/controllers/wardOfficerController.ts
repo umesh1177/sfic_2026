@@ -1613,10 +1613,15 @@ export class WardOfficerController {
   // =========================================================================
   public static async getHotspots(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const { category, frequency, status, start_date, end_date } = req.query as any;
+      const { category, frequency, status, start_date, end_date, ward } = req.query as any;
 
       // Strict Ward Scoping: only the officer's assigned ward(s)
       const officerWards = WardOfficerController.resolveOfficerWards(req);
+      const requestedWardNum = ward && !isNaN(Number(ward)) ? Number(ward) : null;
+      const scopedWards =
+        requestedWardNum && officerWards.includes(requestedWardNum)
+          ? [requestedWardNum]
+          : officerWards;
 
       const dbComplaints = await DbRepository.getComplaints({}).catch(() => []);
       const mergedMap = new Map<string, any>();
@@ -1624,8 +1629,8 @@ export class WardOfficerController {
       for (const dc of dbComplaints) mergedMap.set(dc.id, dc);
       const allComplaints = Array.from(mergedMap.values());
 
-      let relevantComplaints = allComplaints.filter(c => officerWards.includes(Number(c.location?.ward_number || 3)));
-      const targetWardNum: number = officerWards[0] || 3;
+      let relevantComplaints = allComplaints.filter(c => scopedWards.includes(Number(c.location?.ward_number || 3)));
+      const targetWardNum: number = scopedWards[0] || 3;
 
       if (status && status !== 'all') {
         relevantComplaints = relevantComplaints.filter(c => String(c.status || '').toLowerCase() === String(status).toLowerCase());
@@ -1766,7 +1771,7 @@ export class WardOfficerController {
       );
 
       // Filter seedHotspots strictly to officer's assigned ward(s) (skip seed hotspots when strict status/date filter is applied)
-      const relevantSeed = hasStrictFilter ? [] : (seedHotspots || []).filter(h => officerWards.includes(h.ward_number));
+      const relevantSeed = hasStrictFilter ? [] : (seedHotspots || []).filter(h => scopedWards.includes(h.ward_number));
 
       // Combine dynamic citizen-submitted hotspots first, followed by non-overlapping seed hotspots
       let combined = [...dynamicHotspots];

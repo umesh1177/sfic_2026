@@ -10,6 +10,28 @@ export class MapController {
    */
   public static async getWards(_req: Request, res: Response): Promise<void> {
     try {
+      const normalizeToGeoJsonRing = (coords: any[]): [number, number][] => {
+        if (!Array.isArray(coords)) return [];
+        const ring = coords
+          .map((pt: any) => {
+            const a = Number(pt?.[0]);
+            const b = Number(pt?.[1]);
+            if (!Number.isFinite(a) || !Number.isFinite(b)) return null;
+            // GeoJSON coordinates must be [lng, lat]; Navsari lng ~ 72.8..73.1 (> 50), lat ~ 20.8..21.1 (< 50)
+            return (Math.abs(a) < 50 && Math.abs(b) > 50 ? [b, a] : [a, b]) as [number, number];
+          })
+          .filter((pt): pt is [number, number] => pt !== null);
+
+        if (ring.length >= 3) {
+          const first = ring[0];
+          const last = ring[ring.length - 1];
+          if (first[0] !== last[0] || first[1] !== last[1]) {
+            ring.push([first[0], first[1]]);
+          }
+        }
+        return ring;
+      };
+
       const geoJson = {
         type: 'FeatureCollection',
         features: store.wards.map(w => ({
@@ -25,7 +47,7 @@ export class MapController {
           },
           geometry: {
             type: 'Polygon',
-            coordinates: [w.boundary_coordinates]
+            coordinates: [normalizeToGeoJsonRing(w.boundary_coordinates)]
           }
         }))
       };
