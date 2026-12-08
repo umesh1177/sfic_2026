@@ -1102,7 +1102,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
                 </a>
               </div>
 
-              <div className="h-56 sm:h-68 w-full rounded-xl overflow-hidden border border-slate-200 relative z-0">
+              <div className="h-56 sm:h-72 min-h-[224px] w-full rounded-xl overflow-hidden border border-slate-200 relative z-0">
                 <MapContainer center={taskCoords} zoom={16} scrollWheelZoom={true} className="h-full w-full">
                   <TileLayer
                     attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'

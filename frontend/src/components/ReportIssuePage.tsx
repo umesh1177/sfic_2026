@@ -92,9 +92,15 @@ interface ReportIssuePageProps {
   onNavigateToComplaints: () => void;
 }
 
-// Controller component to fly map ONLY on programmatic moves (dropdown change, Reset/Center, Locate Me), never overriding user zoom or drag
+// Controller component to fly map ONLY on programmatic moves and ensure Leaflet sizes tiles properly on mount
 function MapCenterController({ center, moveTick }: { center: [number, number]; moveTick: number }) {
   const map = useMap();
+  useEffect(() => {
+    const t = setTimeout(() => {
+      map.invalidateSize();
+    }, 120);
+    return () => clearTimeout(t);
+  }, [map]);
   useEffect(() => {
     if (moveTick === 0) return;
     const targetZoom = Math.max(map.getZoom(), 13);
@@ -2033,7 +2039,7 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
             )}
 
             {/* Interactive Navsari Map with Center Target Pin, Zoom In/Out & Ward Polygons */}
-            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-68 sm:h-76 bg-slate-100">
+            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-72 sm:h-80 min-h-[280px] bg-slate-100">
               <MapContainer
                 center={mapCenter}
                 zoom={13}
@@ -2044,7 +2050,7 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                   [21.05, 73.06]
                 ]}
                 scrollWheelZoom={true}
-                style={{ height: '100%', width: '100%', zIndex: 10 }}
+                style={{ height: '100%', minHeight: '280px', width: '100%', zIndex: 10 }}
               >
                 <MapCenterController center={mapCenter} moveTick={programmaticMoveTick} />
                 <MapMoveListener onLocationChanged={handleMapLocationChanged} />
