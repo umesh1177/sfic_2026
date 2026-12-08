@@ -108,15 +108,5 @@ app.listen(PORT, '0.0.0.0', async () => {
     // Log and ping ML microservice to warm up cold containers on Render
     const mlUrl = aiService_js_1.AIService.getMlServiceUrl();
     console.log(`[AI SERVICE] Configured ML Microservice URL: ${mlUrl}`);
-    fetch(`${mlUrl}/health`).then(async (r) => {
-        if (r.ok) {
-            const data = await r.json();
-            console.log(`[AI SERVICE] ML microservice is online & healthy:`, data);
-        }
-        else {
-            console.warn(`[AI SERVICE WARN] ML microservice ping returned status ${r.status}`);
-        }
-    }).catch((err) => {
-        console.warn(`[AI SERVICE INFO] ML microservice initial ping notice: ${err.message}`);
-    });
+    aiService_js_1.AIService.warmupMlService(true);
 });

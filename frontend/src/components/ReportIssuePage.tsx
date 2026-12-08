@@ -772,8 +772,14 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     }
   };
 
+  // Warm up ML container immediately when citizen opens Report Issue page
+  useEffect(() => {
+    api.warmupAiService();
+  }, []);
+
   // Live Camera WebRTC Stream Handling
   const startLiveCamera = async () => {
+    api.warmupAiService(true);
     setCameraError(null);
     setIsLiveCameraOpen(true);
     try {
@@ -1249,7 +1255,10 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                 {/* 1. Direct Native Camera Button */}
                 <button
                   type="button"
-                  onClick={() => nativeCameraInputRef.current?.click()}
+                  onClick={() => {
+                    api.warmupAiService(true);
+                    nativeCameraInputRef.current?.click();
+                  }}
                   className="btn-primary-custom py-2 px-3 sm:px-3.5 text-xs font-black shadow-lg flex items-center gap-1.5 touch-press"
                 >
                   <Camera className="w-4 h-4" />
@@ -1269,7 +1278,10 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                 {/* 3. Upload from Gallery Button */}
                 <button
                   type="button"
-                  onClick={() => galleryInputRef.current?.click()}
+                  onClick={() => {
+                    api.warmupAiService(true);
+                    galleryInputRef.current?.click();
+                  }}
                   className="bg-white/90 backdrop-blur-sm text-[#0f2925] hover:bg-white py-2 px-3 sm:px-3.5 rounded-xl text-xs font-black shadow-md flex items-center gap-1.5 transition touch-press"
                 >
                   <Upload className="w-4 h-4 text-[#64748b]" />

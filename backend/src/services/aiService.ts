@@ -67,6 +67,50 @@ export class AIService {
     return this.normalizeMlUrl(process.env.ML_SERVICE_URL);
   }
 
+  private static lastWarmupPingAt = 0;
+  private static isMlWarm = false;
+
+  /**
+   * Fires a lightweight non-blocking GET /health ping to boot/keep warm the ML container
+   * on hosting platforms like Render before the user actually submits a photo.
+   */
+  public static warmupMlService(force: boolean = false): {
+    triggered: boolean;
+    warm: boolean;
+    ml_service_url: string;
+  } {
+    const mlUrl = this.getMlServiceUrl();
+    const now = Date.now();
+    if (!force && now - this.lastWarmupPingAt < 30000) {
+      return { triggered: false, warm: this.isMlWarm, ml_service_url: mlUrl };
+    }
+
+    this.lastWarmupPingAt = now;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 50000);
+
+    fetch(`${mlUrl}/health`, {
+      method: 'GET',
+      signal: controller.signal
+    })
+      .then(async res => {
+        clearTimeout(timeoutId);
+        this.isMlWarm = res.ok;
+        if (res.ok) {
+          console.log(`[AI SERVICE] ML container warm-up ping OK (${mlUrl})`);
+        } else {
+          console.warn(`[AI SERVICE WARN] ML container warm-up ping status: ${res.status}`);
+        }
+      })
+      .catch(err => {
+        clearTimeout(timeoutId);
+        this.isMlWarm = false;
+        console.warn(`[AI SERVICE INFO] ML container warm-up notice (${mlUrl}): ${err.message}`);
+      });
+
+    return { triggered: true, warm: this.isMlWarm, ml_service_url: mlUrl };
+  }
+
   private static TRAINING_STORE_PATH = path.resolve(process.cwd(), 'data', 'ai_training_samples.json');
   private static learnedSamples: Array<{
     category_id?: string;
@@ -467,6 +511,7 @@ export class AIService {
         clearTimeout(timeoutId);
 
         if (res.ok) {
+          this.isMlWarm = true;
           const mlData = (await res.json()) as any;
           console.log(`[AI Service] ML microservice returned result:`, {
             category: mlData.category,
@@ -518,6 +563,7 @@ export class AIService {
           console.warn(`[AI Service WARN] ML microservice returned HTTP status ${res.status}`);
         }
       } catch (err: any) {
+        this.isMlWarm = false;
         console.warn(`[AI Service WARN] ML microservice request failed: ${err.message}. Using local vision fallback.`);
       }
     }

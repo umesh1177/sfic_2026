@@ -54,6 +54,8 @@ apiRouter.get('/complaint-categories', (_req, res) => {
 });
 
 // 4. Complaints Management & AI
+apiRouter.get('/complaints/ai-warmup', ComplaintsController.warmupAi);
+apiRouter.get('/ai/warmup', ComplaintsController.warmupAi);
 apiRouter.post('/complaints/validate-content', softAuthenticate, ComplaintsController.validateContent);
 apiRouter.post('/complaints/classify-image', softAuthenticate, ComplaintsController.classifyImage);
 apiRouter.post('/complaints/check-duplicates', softAuthenticate, ComplaintsController.checkDuplicates);

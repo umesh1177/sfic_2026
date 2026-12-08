@@ -52,6 +52,8 @@ exports.apiRouter.get('/complaint-categories', (_req, res) => {
     res.json({ success: true, data: store_js_1.store.categories });
 });
 // 4. Complaints Management & AI
+exports.apiRouter.get('/complaints/ai-warmup', complaintsController_js_1.ComplaintsController.warmupAi);
+exports.apiRouter.get('/ai/warmup', complaintsController_js_1.ComplaintsController.warmupAi);
 exports.apiRouter.post('/complaints/validate-content', softAuthenticate, complaintsController_js_1.ComplaintsController.validateContent);
 exports.apiRouter.post('/complaints/classify-image', softAuthenticate, complaintsController_js_1.ComplaintsController.classifyImage);
 exports.apiRouter.post('/complaints/check-duplicates', softAuthenticate, complaintsController_js_1.ComplaintsController.checkDuplicates);

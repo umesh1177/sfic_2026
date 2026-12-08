@@ -7,6 +7,22 @@ const aiService_js_1 = require("../services/aiService.js");
 const postgis_js_1 = require("../utils/postgis.js");
 class ComplaintsController {
     /**
+     * GET /api/complaints/ai-warmup
+     * Lightweight non-blocking endpoint to wake up cold ML containers before camera capture
+     */
+    static async warmupAi(_req, res) {
+        try {
+            const status = aiService_js_1.AIService.warmupMlService();
+            res.status(200).json({
+                success: true,
+                data: status
+            });
+        }
+        catch (err) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
+    /**
      * POST /api/complaints/validate-content
      */
     static async validateContent(req, res) {

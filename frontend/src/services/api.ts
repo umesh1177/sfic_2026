@@ -74,6 +74,22 @@ function resolveApiBaseUrl(): string {
 const API_BASE_URL = resolveApiBaseUrl();
 
 class ApiService {
+  private lastWarmupAttemptAt = 0;
+
+  async warmupAiService(force: boolean = false): Promise<void> {
+    const now = Date.now();
+    if (!force && now - this.lastWarmupAttemptAt < 45000) return;
+    this.lastWarmupAttemptAt = now;
+    try {
+      await fetch(`${API_BASE_URL}/complaints/ai-warmup`, {
+        method: 'GET',
+        keepalive: true
+      });
+    } catch {
+      // Silent background wake-up ping; never block or error the UI
+    }
+  }
+
   private getHeaders(): HeadersInit {
     const token = localStorage.getItem('clean_navsari_token');
     return {

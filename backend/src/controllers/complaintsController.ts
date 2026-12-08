@@ -8,6 +8,22 @@ import { findWardByCoordinates, calculateDistanceMeters, NAVSARI_WARDS, isPointI
 
 export class ComplaintsController {
   /**
+   * GET /api/complaints/ai-warmup
+   * Lightweight non-blocking endpoint to wake up cold ML containers before camera capture
+   */
+  public static async warmupAi(_req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const status = AIService.warmupMlService();
+      res.status(200).json({
+        success: true,
+        data: status
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
    * POST /api/complaints/validate-content
    */
   public static async validateContent(req: AuthenticatedRequest, res: Response): Promise<void> {

@@ -318,7 +318,8 @@ def train_waste_model(
     lr: float = 0.0003,
     patience: int = 3,
     start_epoch: int = 1,
-    export_only: bool = False
+    export_only: bool = False,
+    incremental_new: bool = False
 ):
     print("=" * 70)
     print("  MY CLEAN NAVSARI - Fast EfficientNet-B0 Waste Classifier Training")
@@ -357,6 +358,45 @@ def train_waste_model(
 
     train_ds = PreprocessedDataset(train_path, transform=train_transforms, is_training=True)
     val_ds = PreprocessedDataset(val_path, transform=val_transforms, is_training=False)
+
+    ckpt_mtime = os.path.getmtime(output_weights) if os.path.exists(output_weights) else 0.0
+    newly_added_items: List[tuple] = []
+    affected_classes = set()
+
+    if incremental_new:
+        seen_paths = set()
+        replay_by_cls: Dict[int, List[tuple]] = {i: [] for i in range(len(CIVIC_CATEGORIES))}
+        for path, c_idx in train_ds.samples:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            fname = os.path.basename(path)
+            if not fname.startswith("bootstrap_") and os.path.getmtime(path) > ckpt_mtime:
+                newly_added_items.append((path, c_idx))
+                affected_classes.add(CIVIC_CATEGORIES[c_idx])
+            else:
+                replay_by_cls[c_idx].append((path, c_idx))
+
+        if not newly_added_items:
+            print("[INCREMENTAL] No images newer than checkpoint found; refreshing exemplars only.")
+            export_only = True
+        else:
+            print(f"[INCREMENTAL] Detected {len(newly_added_items)} newly added training images across {sorted(affected_classes)}:")
+            for p, ci in newly_added_items:
+                print(f"  + [{CIVIC_CATEGORIES[ci]}] {os.path.relpath(p, train_path)}")
+
+            rng = random.Random(42)
+            inc_samples: List[tuple] = []
+            # Focus training heavily on new images (12x) + balanced continual replay (12/class) to prevent forgetting
+            inc_samples.extend(newly_added_items * 12)
+            for c_idx, items in replay_by_cls.items():
+                if items:
+                    chosen_replay = rng.sample(items, min(12, len(items)))
+                    inc_samples.extend(chosen_replay)
+            rng.shuffle(inc_samples)
+            train_ds.samples = inc_samples
+            start_epoch = max(start_epoch, 2)
+            print(f"[INCREMENTAL] Continual replay dataset size: {len(train_ds.samples)} samples ({len(newly_added_items)} new x12 + replay).")
 
     train_loader = DataLoader(train_ds, batch_size=batch_size, shuffle=True, drop_last=False)
     val_loader = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
@@ -412,6 +452,7 @@ def train_waste_model(
     print("\n[TRAINING START] Beginning training with Early Stopping & Cosine LR Schedule...")
     start_time = time.time()
 
+    best_new_acc = 0.0
     if not export_only and start_epoch > 1 and os.path.exists(output_weights):
         model.eval()
         base_loss = 0.0
@@ -428,6 +469,20 @@ def train_waste_model(
         best_val_acc = (base_correct / max(base_total, 1)) * 100.0
         best_weights = copy.deepcopy(model.state_dict())
         print(f"[RESUME] Loaded baseline from Epoch {start_epoch - 1}: Val Loss {best_val_loss:.4f} (Acc: {best_val_acc:.1f}%)")
+        if incremental_new and newly_added_items:
+            new_ok = 0
+            with torch.no_grad():
+                for p, ci in newly_added_items:
+                    im_prep = train_ds._cache.get(p)
+                    if im_prep is None:
+                        with open(p, "rb") as fp:
+                            im_prep = preprocess_cv_image(ImageOps.exif_transpose(Image.open(fp)).convert("RGB"), target_size=(224, 224), use_clahe=True, use_median=True)
+                            train_ds._cache[p] = im_prep
+                    logits, _ = model(val_transforms(im_prep).unsqueeze(0).to(device))
+                    if logits.argmax(dim=1).item() == ci:
+                        new_ok += 1
+            best_new_acc = (new_ok / len(newly_added_items)) * 100.0
+            print(f"[RESUME] Baseline accuracy on {len(newly_added_items)} new images: {new_ok}/{len(newly_added_items)} ({best_new_acc:.1f}%)")
 
     if export_only:
         print("[EXPORT ONLY] Skipping training epochs; evaluating loaded checkpoint and refreshing prototypes...")
@@ -501,17 +556,38 @@ def train_waste_model(
             epoch_val_loss = val_loss / max(total_val, 1)
             epoch_val_acc = (val_correct / max(total_val, 1)) * 100.0
 
+            new_acc_str = ""
+            epoch_new_acc = best_new_acc
+            if incremental_new and newly_added_items:
+                new_ok = 0
+                with torch.no_grad():
+                    for p, ci in newly_added_items:
+                        im_prep = train_ds._cache.get(p)
+                        logits, _ = model(val_transforms(im_prep).unsqueeze(0).to(device))
+                        if logits.argmax(dim=1).item() == ci:
+                            new_ok += 1
+                epoch_new_acc = (new_ok / len(newly_added_items)) * 100.0
+                new_acc_str = f" | New: {new_ok}/{len(newly_added_items)} ({epoch_new_acc:.1f}%)"
+
             print(
                 f"Epoch [{epoch:02d}/{epochs:02d}] "
                 f"Train Loss: {epoch_train_loss:.4f} (Acc: {epoch_train_acc:.1f}%) | "
-                f"Val Loss: {epoch_val_loss:.4f} (Acc: {epoch_val_acc:.1f}%)"
+                f"Val Loss: {epoch_val_loss:.4f} (Acc: {epoch_val_acc:.1f}%){new_acc_str}"
             )
 
-            # Save best checkpoint using combined validation accuracy & loss criterion
-            is_better = (epoch_val_acc > best_val_acc) or (abs(epoch_val_acc - best_val_acc) < 0.2 and epoch_val_loss < best_val_loss)
+            # Save best checkpoint using combined validation accuracy, new-image accuracy, & loss criterion
+            if incremental_new:
+                is_better = (
+                    (epoch_new_acc > best_new_acc and epoch_val_acc >= best_val_acc - 0.8)
+                    or (epoch_new_acc >= best_new_acc and epoch_val_acc > best_val_acc)
+                    or (epoch_new_acc == best_new_acc and abs(epoch_val_acc - best_val_acc) < 0.2 and epoch_val_loss < best_val_loss)
+                )
+            else:
+                is_better = (epoch_val_acc > best_val_acc) or (abs(epoch_val_acc - best_val_acc) < 0.2 and epoch_val_loss < best_val_loss)
             if is_better or best_weights is None:
-                best_val_loss = min(best_val_loss, epoch_val_loss)
+                best_val_loss = min(best_val_loss, epoch_val_loss) if not incremental_new else epoch_val_loss
                 best_val_acc = max(best_val_acc, epoch_val_acc)
+                best_new_acc = max(best_new_acc, epoch_new_acc)
                 best_weights = copy.deepcopy(model.state_dict())
                 epochs_no_improve = 0
                 torch.save(best_weights, output_weights)
@@ -553,44 +629,73 @@ def train_waste_model(
     # -----------------------------------------------------------------
     print("\n[PROTOTYPES] Computing normalized class centroids and diverse sub-cluster exemplars...")
     model.eval()
-    class_features: Dict[str, List[torch.Tensor]] = {c: [] for c in CIVIC_CATEGORIES}
 
-    train_eval_ds = PreprocessedDataset(train_path, transform=val_transforms, is_training=False, shared_cache=train_ds._cache)
-    train_eval_loader = DataLoader(train_eval_ds, batch_size=batch_size, shuffle=False)
-
-    with torch.no_grad():
-        for loader in [val_loader, train_eval_loader]:
-            for images, labels in loader:
-                images = images.to(device)
-                _, feats = model(images)
-                for feat, civic_idx in zip(feats, labels):
-                    idx_val = civic_idx.item() if hasattr(civic_idx, "item") else int(civic_idx)
-                    if 0 <= idx_val < len(CIVIC_CATEGORIES):
-                        civic_cat = CIVIC_CATEGORIES[idx_val]
-                        class_features[civic_cat].append(feat.cpu())
-
-    prototypes = {}
-    for cat, feat_list in class_features.items():
-        if feat_list:
-            stacked = torch.stack(feat_list)
-            centroid = stacked.mean(dim=0)
-            centroid = centroid / (centroid.norm(p=2) + 1e-6)
-            prototypes[cat] = [round(float(x), 5) for x in centroid.tolist()]
-
-    # Preserve existing user-submitted samples (exclude stale auto-exported train_exemplar entries)
+    existing_prototypes = {}
     existing_samples = []
     if os.path.exists(output_prototypes):
         try:
             with open(output_prototypes, "r", encoding="utf-8") as f:
                 old_data = json.load(f)
+                existing_prototypes = old_data.get("prototypes", {})
                 existing_samples = [s for s in old_data.get("samples", []) if s.get("source") != "train_exemplar"]
         except Exception:
             pass
 
-    # Export clean, orientation-corrected exemplar vectors specifically for subfolders (Floor, Surroundings, Potholes, etc.)
+    class_features: Dict[str, List[torch.Tensor]] = {c: [] for c in CIVIC_CATEGORIES}
+    train_eval_ds = PreprocessedDataset(train_path, transform=val_transforms, is_training=False, shared_cache=train_ds._cache)
+
+    if incremental_new and affected_classes and existing_prototypes:
+        # Fast targeted centroid update: recompute affected classes + val_loader, keep unaffected centroids
+        affected_indices = {CIVIC_CATEGORIES.index(c) for c in affected_classes if c in CIVIC_CATEGORIES}
+        train_eval_ds.samples = [
+            (p, ci) for p, ci in train_eval_ds.samples if ci in affected_indices
+        ]
+        train_eval_loader = DataLoader(train_eval_ds, batch_size=batch_size, shuffle=False)
+        with torch.no_grad():
+            for loader in [val_loader, train_eval_loader]:
+                for images, labels in loader:
+                    images = images.to(device)
+                    _, feats = model(images)
+                    for feat, civic_idx in zip(feats, labels):
+                        idx_val = civic_idx.item() if hasattr(civic_idx, "item") else int(civic_idx)
+                        if 0 <= idx_val < len(CIVIC_CATEGORIES):
+                            civic_cat = CIVIC_CATEGORIES[idx_val]
+                            if civic_cat in affected_classes:
+                                class_features[civic_cat].append(feat.cpu())
+        prototypes = dict(existing_prototypes)
+        for cat in affected_classes:
+            feat_list = class_features.get(cat, [])
+            if feat_list:
+                stacked = torch.stack(feat_list)
+                centroid = stacked.mean(dim=0)
+                centroid = centroid / (centroid.norm(p=2) + 1e-6)
+                prototypes[cat] = [round(float(x), 5) for x in centroid.tolist()]
+    else:
+        train_eval_loader = DataLoader(train_eval_ds, batch_size=batch_size, shuffle=False)
+        with torch.no_grad():
+            for loader in [val_loader, train_eval_loader]:
+                for images, labels in loader:
+                    images = images.to(device)
+                    _, feats = model(images)
+                    for feat, civic_idx in zip(feats, labels):
+                        idx_val = civic_idx.item() if hasattr(civic_idx, "item") else int(civic_idx)
+                        if 0 <= idx_val < len(CIVIC_CATEGORIES):
+                            civic_cat = CIVIC_CATEGORIES[idx_val]
+                            class_features[civic_cat].append(feat.cpu())
+
+        prototypes = {}
+        for cat, feat_list in class_features.items():
+            if feat_list:
+                stacked = torch.stack(feat_list)
+                centroid = stacked.mean(dim=0)
+                centroid = centroid / (centroid.norm(p=2) + 1e-6)
+                prototypes[cat] = [round(float(x), 5) for x in centroid.tolist()]
+
+    # Export clean, orientation-corrected exemplar vectors specifically for subfolders
     exemplar_targets = [
         ("Invalid_Categories/Surroundings", "Clean / Not Garbage", 15),
         ("Invalid_Categories/Floor", "Clean / Not Garbage", 20),
+        ("Invalid_Categories/Non_Overflowed_Dustbin", "Non-Overflowed Dustbin", 20),
         ("Invalid_Categories/Clean_Not_Garbage", "Clean / Not Garbage", 12),
         ("Potholes_Degraded_Road", "Potholes / Degraded Road", 20),
         ("Open_Garbage_Dumping", "Open Garbage Dumping", 10),
@@ -603,7 +708,30 @@ def train_waste_model(
     ]
     valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
     exported_exemplars = []
+    seen_exemplar_paths = set()
     with torch.no_grad():
+        # Always include ALL newly added images as exemplars first
+        for p, c_idx in newly_added_items:
+            if p in seen_exemplar_paths:
+                continue
+            seen_exemplar_paths.add(p)
+            try:
+                with open(p, "rb") as fp:
+                    im = ImageOps.exif_transpose(Image.open(fp)).convert("RGB")
+                im_prep = preprocess_cv_image(im, target_size=(224, 224), use_clahe=True, use_median=True)
+                t_in = val_transforms(im_prep).unsqueeze(0).to(device)
+                _, feat = model(t_in)
+                vec = [round(float(x), 5) for x in feat[0].cpu().tolist()]
+                exported_exemplars.append({
+                    "category": CIVIC_CATEGORIES[c_idx],
+                    "vector": vec,
+                    "description": f"Newly trained exemplar: {os.path.basename(p)}",
+                    "source": "train_exemplar",
+                    "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+                })
+            except Exception:
+                continue
+
         for rel_folder, cat_label, max_k in exemplar_targets:
             folder_path = os.path.join(train_path, rel_folder)
             if not os.path.isdir(folder_path):
@@ -614,8 +742,12 @@ def train_waste_model(
             step = max(1, len(files) // max_k)
             chosen = files[::step][:max_k]
             for fname in chosen:
+                fpath = os.path.join(folder_path, fname)
+                if fpath in seen_exemplar_paths:
+                    continue
+                seen_exemplar_paths.add(fpath)
                 try:
-                    with open(os.path.join(folder_path, fname), "rb") as fp:
+                    with open(fpath, "rb") as fp:
                         im = ImageOps.exif_transpose(Image.open(fp)).convert("RGB")
                     im_prep = preprocess_cv_image(im, target_size=(224, 224), use_clahe=True, use_median=True)
                     t_in = val_transforms(im_prep).unsqueeze(0).to(device)
@@ -658,6 +790,7 @@ if __name__ == "__main__":
     parser.add_argument("--patience", type=int, default=3, help="Early stopping patience")
     parser.add_argument("--start_epoch", type=int, default=1, help="Resume training from specific epoch number")
     parser.add_argument("--export_only", action="store_true", help="Skip training and only evaluate + export prototypes")
+    parser.add_argument("--incremental_new", action="store_true", help="Train only newly added images + balanced replay")
     parser.add_argument("--output", type=str, default="weights/waste_efficientnet_navsari.pt", help="Output model path")
     args = parser.parse_args()
 
@@ -669,5 +802,6 @@ if __name__ == "__main__":
         lr=args.lr,
         patience=args.patience,
         start_epoch=args.start_epoch,
-        export_only=args.export_only
+        export_only=args.export_only,
+        incremental_new=args.incremental_new
     )

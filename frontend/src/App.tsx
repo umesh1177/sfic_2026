@@ -112,6 +112,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     loadInitialData();
+    api.warmupAiService(true);
     registerSwachhServiceWorker();
   }, []);
 
@@ -159,6 +160,9 @@ export const App: React.FC = () => {
     } else {
       setViewMode('citizen');
       setCurrentTab(tab);
+      if (tab === 'report') {
+        api.warmupAiService();
+      }
       if (tab === 'complaints') {
         setComplaintsRefreshTrigger(Date.now());
       }
