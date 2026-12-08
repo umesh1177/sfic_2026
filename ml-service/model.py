@@ -14,7 +14,7 @@ import math
 from typing import List, Dict, Optional, Any, Tuple
 
 import numpy as np
-from PIL import Image
+from PIL import Image, ImageOps
 
 import torch
 import torch.nn as nn
@@ -173,6 +173,8 @@ NON_CIVIC_TERMS: List[str] = [
     "vacuum", "iron", "washing machine", "dryer", "clock", "wall clock", "digital clock",
     "guitar", "electric guitar", "acoustic guitar", "piano", "grand piano", "violin", "cello",
     "drum", "microphone", "headphones",
+    "space heater", "projector", "wardrobe", "sliding door", "window shade", "shoji",
+    "medicine chest", "safe", "bookshop", "barbershop", "folding chair", "barber chair",
     # Food & Restaurant
     "pizza", "hamburger", "hotdog", "ice cream", "sandwich", "burrito", "taco", "pretzel",
     "bagel", "cheeseburger", "meat loaf", "spaghetti", "potpie", "trifle",
@@ -363,7 +365,7 @@ class WasteClassifierInference:
         try:
             raw = image_base64.split(",", 1)[1] if "," in image_base64 else image_base64
             img_bytes = base64.b64decode(raw)
-            return Image.open(io.BytesIO(img_bytes)).convert("RGB")
+            return ImageOps.exif_transpose(Image.open(io.BytesIO(img_bytes))).convert("RGB")
         except Exception:
             return None
 
@@ -415,7 +417,11 @@ class WasteClassifierInference:
         is_relevant = True
         relevance_reason = ""
         matched_learned = False
+        matched_valid_learned = False
         has_waste_label = False
+        eff_probs_map: Dict[str, float] = {}
+        eff_top_cat = ""
+        eff_top_prob = 0.0
 
         img_raw = self._decode_image(image_base64)
         if img_raw is None:
@@ -465,17 +471,22 @@ class WasteClassifierInference:
                 probs = torch.softmax(logits, dim=1)[0].cpu().tolist()
                 for idx, cat in enumerate(CIVIC_CATEGORIES):
                     if cat in scores:
+                        eff_probs_map[cat] = probs[idx]
                         scores[cat] += probs[idx] * 2.5
+                if eff_probs_map:
+                    eff_top_cat, eff_top_prob = max(eff_probs_map.items(), key=lambda x: x[1])
 
         # 4. Continual Prototype Memory (Cosine Distance to Learned Class Centroids)
         proto_non = self.prototypes.get("Non-Overflowed Dustbin", [])
         sim_non = sum(a * b for a, b in zip(emb_vec, proto_non)) if proto_non and len(proto_non) == len(emb_vec) else 0.0
         proto_over = self.prototypes.get("Overflowing Dustbin", [])
         sim_over = sum(a * b for a, b in zip(emb_vec, proto_over)) if proto_over and len(proto_over) == len(emb_vec) else 0.0
+        proto_sims: Dict[str, float] = {}
 
         for cat, proto_vec in self.prototypes.items():
             if cat in scores and len(proto_vec) == len(emb_vec):
                 dot = sum(a * b for a, b in zip(emb_vec, proto_vec))
+                proto_sims[cat] = dot
                 if cat == "Non-Overflowed Dustbin":
                     # Only boost non-overflowed if it is closer than overflowing dustbin
                     if dot > 0.35 and dot > sim_over + 0.015:
@@ -485,6 +496,8 @@ class WasteClassifierInference:
                     if dot > 0.40:
                         scores[cat] += dot * 3.5
                         matched_learned = True
+                        if cat in VALID_CIVIC_CATEGORIES:
+                            matched_valid_learned = True
 
         # Check exemplar bank for individual close matches (k-NN)
         knn_hits = []
@@ -508,6 +521,18 @@ class WasteClassifierInference:
                 if c_name in scores:
                     scores[c_name] += sim * 3.5
                     matched_learned = True
+                    if c_name in VALID_CIVIC_CATEGORIES:
+                        matched_valid_learned = True
+
+        # Check if custom-trained NavsariWasteNet strongly recognizes a real trained civic class (e.g. Potholes / Degraded Road)
+        # so ImageNet quirks (like "fountain" or "spatula" on wet potholes) don't override trained domain weights
+        strong_trained_valid = (
+            eff_top_cat in VALID_CIVIC_CATEGORIES
+            and eff_top_cat != "Littering"
+            and eff_top_prob >= 0.65
+            and eff_probs_map.get("Clean / Not Garbage", 0.0) < 0.20
+            and proto_sims.get(eff_top_cat, 0.0) >= proto_sims.get("Clean / Not Garbage", 0.0)
+        )
 
         # 5. ImageNet Visual Concepts Transfer & Multi-Category Denial Gate
         if self.has_imagenet and is_relevant:
@@ -530,7 +555,7 @@ class WasteClassifierInference:
                 has_waste_label = any(
                     any(label_matches_term(lbl, t) for t in actual_waste_terms)
                     for lbl in top_labels
-                )
+                ) or strong_trained_valid
 
                 # A. Animal Check (dogs, cats, birds, cows, horses, monkeys, etc.)
                 if not has_waste_label:
@@ -552,8 +577,8 @@ class WasteClassifierInference:
 
                 # C. Indoor / Electronics / Food / Non-Civic Object Check
                 if is_relevant and not has_waste_label:
-                    for lbl, prob in zip(top_labels[:2], top_scores[:2]):
-                        if prob >= 0.40 and any(label_matches_term(lbl, n) for n in NON_CIVIC_TERMS):
+                    for lbl, prob in zip(top_labels[:3], top_scores[:3]):
+                        if prob >= 0.25 and any(label_matches_term(lbl, n) for n in NON_CIVIC_TERMS):
                             is_relevant = False
                             clean_lbl = lbl.split(",")[0].strip().title()
                             relevance_reason = f"This photo appears to show an indoor or non-civic object ({clean_lbl}) rather than outdoor municipal waste."
@@ -562,7 +587,7 @@ class WasteClassifierInference:
                 # D. Clean Place Check (Clean streets, clean parks, clean plazas, lawns, floors)
                 if is_relevant and not has_waste_label:
                     for lbl, prob in zip(top_labels[:4], top_scores[:4]):
-                        if prob >= 0.08 and any(label_matches_term(lbl, c) for c in CLEAN_PLACE_TERMS):
+                        if prob >= 0.12 and any(label_matches_term(lbl, c) for c in CLEAN_PLACE_TERMS):
                             is_relevant = False
                             clean_lbl = lbl.split(",")[0].strip().title()
                             relevance_reason = (
@@ -626,7 +651,7 @@ class WasteClassifierInference:
                 break
 
         # Stage 2: Positive Waste Verification (Open-Set Waste Gate)
-        has_waste_evidence = has_waste_label or (matched_learned and max_waste_score >= 1.5) or any(
+        has_waste_evidence = has_waste_label or (matched_valid_learned and max_waste_score >= 1.5) or any(
             any(w in text_corpus for w in words)
             for words in CATEGORY_KEYWORDS.values()
         )
