@@ -32,7 +32,7 @@ interface WardOfficerManagementProps {
 const WARD_OFFICER_NAV_TABS: Array<{ id: string; label: string; group: string }> = [
   { id: 'overview', label: '1. Ward Overview', group: 'Core' },
   { id: 'complaints', label: '2. Complaint Catalogue', group: 'Operations' },
-  { id: 'hotspots', label: '3. Hotspots Map', group: 'Operations' },
+  { id: 'hotspots', label: '3. Ward Map', group: 'Operations' },
   { id: 'workers', label: '4. Worker Management', group: 'Workforce' },
   { id: 'teams', label: '5. Team Management', group: 'Workforce' },
   { id: 'activities', label: '6. Organization Drives', group: 'Community' },

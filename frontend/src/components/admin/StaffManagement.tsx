@@ -59,7 +59,7 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ lang }) => {
   const WARD_NAV_TABS = [
     { id: 'overview', label: '1. Ward Overview' },
     { id: 'complaints', label: '2. Complaint Catalogue' },
-    { id: 'hotspots', label: '3. Hotspots Map' },
+    { id: 'hotspots', label: '3. Ward Map' },
     { id: 'workers', label: '4. Worker Management' },
     { id: 'teams', label: '5. Team Management' },
     { id: 'activities', label: '6. Organization Drives' },

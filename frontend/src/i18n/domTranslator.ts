@@ -308,6 +308,8 @@ const UI_PHRASES: Record<string, { gu: string; hi: string }> = {
   'Ward Analysis': { gu: 'વોર્ડ વિશ્લેષણ', hi: 'वार्ड विश्लेषण' },
   'Ward Analysis & Deep Inspection': { gu: 'વોર્ડ વિશ્લેષણ અને ઊંડાણપૂર્વક તપાસ', hi: 'वार्ड विश्लेषण एवं गहन निरीक्षण' },
   'Overview & Categories': { gu: 'ઝાંખી અને શ્રેણીઓ', hi: 'सारांश और श्रेणियाँ' },
+  'Ward Map': { gu: 'વોર્ડ નકશો', hi: 'वार्ड मानचित्र' },
+  'View Hotspots': { gu: 'હોટસ્પોટ્સ જુઓ', hi: 'हॉटस्पॉट देखें' },
   'Hotspots Map': { gu: 'હોટસ્પોટ્સ નકશો', hi: 'हॉटस्पॉट्स मानचित्र' },
   'AI Analytics': { gu: 'AI એનાલિટિક્સ', hi: 'AI एनालिटिक्स' },
   'Problems & Status Tracking': { gu: 'સમસ્યાઓ અને સ્થિતિ ટ્રેકિંગ', hi: 'समस्याएँ एवं स्थिति ट्रैकिंग' },
