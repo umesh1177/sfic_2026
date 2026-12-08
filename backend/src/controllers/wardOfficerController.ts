@@ -333,7 +333,7 @@ const seedHotspots: WardHotspot[] = [
     active_complaints: 3,
     resolved_complaints: 8,
     reopened_count: 3,
-    primary_category: 'Roadside Garbage & Littering',
+    primary_category: 'Littering',
     first_reported_date: '2026-07-20',
     latest_reported_date: '2026-11-01',
     avg_resolution_days: 2.1,

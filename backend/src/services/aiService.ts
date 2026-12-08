@@ -125,7 +125,6 @@ export class AIService {
     'Littering',
     'Open Garbage Dumping',
     'Overflowing Dustbin',
-    'Roadside Garbage',
     'Drainage / Waste Accumulation',
     'Other Cleanliness Issues',
     'Potholes / Degraded Road',
@@ -611,7 +610,7 @@ export class AIService {
       if (grayRoad > 0.38 && edge > 0.075 && sat < 0.22) {
         scores['Potholes / Degraded Road'] += 1.55 + grayRoad;
         scores['Railing / Parapet Damaged'] += 0.75;
-        scores['Roadside Garbage'] += 0.85;
+        scores['Open Garbage Dumping'] += 0.65;
       }
 
       if (brownEarth > 0.20 && edge > 0.10) {
@@ -624,13 +623,12 @@ export class AIService {
         scores['Littering'] += 1.25;
         scores['Open Garbage Dumping'] += 1.1;
       } else if (edge > 0.12 && sd > 48) {
-        scores['Roadside Garbage'] += 1.2;
-        scores['Littering'] += 1.15;
-        scores['Open Garbage Dumping'] += 1.05;
+        scores['Littering'] += 1.2;
+        scores['Open Garbage Dumping'] += 1.15;
       }
 
       if (grayRoad > 0.28 && sat > 0.24) {
-        scores['Roadside Garbage'] += 1.3;
+        scores['Open Garbage Dumping'] += 1.15;
         scores['Overflowing Dustbin'] += 1.1;
       }
     }
@@ -643,8 +641,7 @@ export class AIService {
     const kwMap: Record<string, string[]> = {
       'Drainage / Waste Accumulation': ['drain', 'gutter', 'sewer', 'sewage', 'stagnant', 'choked', 'nala', 'ગટર', 'નાલી', 'नाली', 'गटर'],
       'Overflowing Dustbin': ['dustbin', 'bin', 'container', 'trash can', 'overfill', 'overflowing', 'કચરાપેટી', 'ડસ્ટબિન', 'कूड़ेदान'],
-      'Open Garbage Dumping': ['dump', 'heap', 'pile', 'mound', 'plot', 'open garbage', 'ઢગલો', 'ખુલ્લામાં', 'ढेर'],
-      'Roadside Garbage': ['roadside', 'footpath', 'street garbage', 'pavement', 'divider', 'ફૂટપાથ', 'રસ્તા કિનારે', 'फुटपाथ'],
+      'Open Garbage Dumping': ['dump', 'heap', 'pile', 'mound', 'plot', 'open garbage', 'roadside', 'footpath', 'street garbage', 'ઢગલો', 'ખુલ્લામાં', 'ढेर'],
       'Littering': ['litter', 'cup', 'bottle', 'plastic', 'wrapper', 'polythene', 'પ્લાસ્ટિક', 'બોટલ', 'प्लास्टिक'],
       'Potholes / Degraded Road': ['pothole', 'crater', 'khada', 'broken road', 'degraded', 'ખાડા', 'તૂટેલો રસ્તો', 'गड्ढा'],
       'Fallen Tree / Blockage': ['tree', 'branch', 'fallen tree', 'log', 'uprooted', 'ઝાડ', 'વૃક્ષ', 'पेड़'],

@@ -56,8 +56,8 @@ export const CATEGORY_COLOR_MAP: Record<string, CategoryColorConfig> = {
     text: 'text-purple-600',
     badgeBg: 'bg-purple-50 text-purple-700 border-purple-200'
   },
-  'roadside garbage': {
-    name: 'Roadside Garbage / Littering',
+  'littering': {
+    name: 'Littering',
     hex: '#10b981',
     bg: 'bg-emerald-500',
     border: 'border-emerald-600',
@@ -87,7 +87,7 @@ export function getCategoryColor(category: string = ''): CategoryColorConfig {
   if (cat.includes('dump') || cat.includes('garbage')) return CATEGORY_COLOR_MAP['open garbage dumping'];
   if (cat.includes('road') || cat.includes('pothole') || cat.includes('street')) return CATEGORY_COLOR_MAP['potholes'];
   if (cat.includes('animal') || cat.includes('carcass')) return CATEGORY_COLOR_MAP['dead animal removal'];
-  if (cat.includes('litter') || cat.includes('clean') || cat.includes('sweep')) return CATEGORY_COLOR_MAP['roadside garbage'];
+  if (cat.includes('litter') || cat.includes('clean') || cat.includes('sweep')) return CATEGORY_COLOR_MAP['littering'];
   if (cat.includes('debris') || cat.includes('c&d')) return CATEGORY_COLOR_MAP['construction debris'];
 
   return {

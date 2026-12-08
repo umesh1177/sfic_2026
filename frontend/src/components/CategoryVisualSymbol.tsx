@@ -28,7 +28,6 @@ export const CategoryVisualSymbol: React.FC<CategoryVisualSymbolProps> = ({
   const isDustbin = normId === 'cat-03' || normName.includes('dustbin') || normName.includes('bin') || normName.includes('કચરાપેટી') || normName.includes('कूड़ेदान');
   const isDrainage = normId === 'cat-05' || normName.includes('drain') || normName.includes('gutter') || normName.includes('sewage') || normName.includes('નાલી') || normName.includes('ગટર');
   const isDump = normId === 'cat-02' || normName.includes('dump') || normName.includes('heap') || normName.includes('ઢગલો') || normName.includes('ढेर');
-  const isRoadLitter = normId === 'cat-04' || normName.includes('roadside') || normName.includes('street') || normName.includes('ફૂટપાથ');
   const isLitter = normId === 'cat-01' || normName.includes('litter') || normName.includes('plastic') || normName.includes('પ્લાસ્ટિક');
   const isPothole = normId === 'cat-07' || normName.includes('pothole') || normName.includes('degraded road') || normName.includes('ખાડા') || normName.includes('गड्ढे');
   const isTree = normId === 'cat-08' || normName.includes('tree') || normName.includes('fallen') || normName.includes('ઝાડ') || normName.includes('વૃક્ષ') || normName.includes('पेड़');
@@ -134,29 +133,7 @@ export const CategoryVisualSymbol: React.FC<CategoryVisualSymbolProps> = ({
       );
     }
 
-    // 4. Roadside Garbage / Street Waste (રસ્તા કિનારે કચરો)
-    if (isRoadLitter) {
-      return (
-        <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-xs" fill="none">
-          <circle cx="50" cy="50" r="44" fill="#f1f5f9" opacity="0.8" />
-          {/* Road Asphalt */}
-          <path d="M20 90 L38 25 L88 25 L75 90 Z" fill="#475569" stroke="#334155" strokeWidth="2" />
-          {/* Yellow Lane Markings */}
-          <line x1="54" y1="30" x2="52" y2="44" stroke="#facc15" strokeWidth="2.5" strokeLinecap="round" />
-          <line x1="50" y1="52" x2="48" y2="68" stroke="#facc15" strokeWidth="3" strokeLinecap="round" />
-          <line x1="46" y1="76" x2="44" y2="88" stroke="#facc15" strokeWidth="3" strokeLinecap="round" />
-          {/* Pedestrian Sidewalk Curb */}
-          <path d="M12 90 L32 25 L38 25 L20 90 Z" fill="#cbd5e1" stroke="#94a3b8" strokeWidth="1.5" />
-          {/* Roadside uncollected trash items */}
-          <ellipse cx="28" cy="65" rx="5" ry="4" fill="#ef4444" stroke="#991b1b" strokeWidth="1.5" />
-          <rect x="22" y="74" width="7" height="5" rx="1" fill="#f59e0b" transform="rotate(25 25 76)" />
-          <circle cx="34" cy="78" r="3" fill="#3b82f6" />
-          <circle cx="26" cy="50" r="2.5" fill="#10b981" />
-        </svg>
-      );
-    }
-
-    // 5. Littering / Plastic Waste (કચરો / પ્લાસ્ટિક ફેંકવું)
+    // 4. Littering / Plastic Waste (કચરો / પ્લાસ્ટિક ફેંકવું)
     if (isLitter) {
       return (
         <svg viewBox="0 0 100 100" className="w-full h-full drop-shadow-xs" fill="none">

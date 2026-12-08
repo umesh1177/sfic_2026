@@ -32,7 +32,6 @@ VALID_CIVIC_CATEGORIES: List[str] = [
     "Littering",
     "Open Garbage Dumping",
     "Overflowing Dustbin",
-    "Roadside Garbage",
     "Drainage / Waste Accumulation",
     "Other Cleanliness Issues",
     "Potholes / Degraded Road",
@@ -53,7 +52,6 @@ CATEGORY_GUJARATI: Dict[str, str] = {
     "Littering": "કચરો ફેંકવો",
     "Open Garbage Dumping": "ખુલ્લામાં કચરો ઠાલવવો",
     "Overflowing Dustbin": "ઉભરાતી કચરાપેટી",
-    "Roadside Garbage": "રસ્તા કિનારે કચરો",
     "Drainage / Waste Accumulation": "ગટર / કચરો જમા થવો",
     "Other Cleanliness Issues": "અન્ય સ્વચ્છતા સમસ્યાઓ",
     "Potholes / Degraded Road": "ખાડા / તૂટેલો રસ્તો",
@@ -77,10 +75,6 @@ CATEGORY_KEYWORDS: Dict[str, List[str]] = {
     "Overflowing Dustbin": [
         "dustbin", "bin", "container", "trash can", "garbage box", "overfill", "overflowing", "dumpster",
         "ઉભરાતી કચરાપેટી", "કચરાપેટી", "ડસ્ટબિન", "પેટી", "ઉભરાતી", "कूड़ेदान", "डस्टबिन", "कचरा पेटी"
-    ],
-    "Roadside Garbage": [
-        "roadside", "street", "footpath", "walkway", "pavement", "divider", "road garbage", "curb",
-        "રસ્તા કિનારે કચરો", "ફૂટપાથ", "શેરી", "રસ્તા કિનારે", "फुटपाथ", "सड़क किनारे"
     ],
     "Drainage / Waste Accumulation": [
         "drain", "gutter", "drainage", "sewer", "sewage", "stagnant", "choked", "nala", "culvert", "manhole",
@@ -204,10 +198,9 @@ CLEAN_PLACE_TERMS: List[str] = [
 
 # ImageNet semantic visual terms that map directly to civic waste
 IMAGENET_TO_CATEGORY: Dict[str, List[str]] = {
-    "Littering": ["plastic bag", "water bottle", "pop bottle", "beer bottle", "wine bottle", "packet", "carton", "paper towel", "toilet tissue", "wrapper"],
-    "Open Garbage Dumping": ["landfill", "trash", "junk", "scrap", "rubble", "garbage dump"],
+    "Littering": ["plastic bag", "water bottle", "pop bottle", "beer bottle", "wine bottle", "packet", "carton", "paper towel", "toilet tissue", "wrapper", "littered pavement"],
+    "Open Garbage Dumping": ["landfill", "trash", "junk", "scrap", "rubble", "garbage dump", "street garbage", "roadside trash", "debris pile"],
     "Overflowing Dustbin": ["ashcan", "trash can", "garbage can", "dumpster", "rubbish bin"],
-    "Roadside Garbage": ["street garbage", "roadside trash", "littered pavement", "debris pile"],
     "Drainage / Waste Accumulation": ["sewer", "drain", "manhole cover", "cesspool", "sludge", "gutter", "drainage"],
     "Other Cleanliness Issues": ["rubbish", "refuse", "waste", "filth", "debris", "carcass"],
     "Potholes / Degraded Road": ["pothole", "crater", "excavation", "broken road", "trench", "cracked pavement"],
@@ -344,8 +337,10 @@ class WasteClassifierInference:
             try:
                 with open(self.prototypes_path, "r", encoding="utf-8") as f:
                     data = json.load(f)
-                    self.prototypes = data.get("prototypes", {})
-                    self.online_samples = data.get("samples", [])
+                    raw_prototypes = data.get("prototypes", {})
+                    raw_samples = data.get("samples", [])
+                    self.prototypes = {k: v for k, v in raw_prototypes.items() if k in CIVIC_CATEGORIES}
+                    self.online_samples = [s for s in raw_samples if s.get("category") in CIVIC_CATEGORIES]
                 print(f"[ONLINE MEMORY] Loaded {len(self.prototypes)} class prototypes and {len(self.online_samples)} verified image exemplars.")
             except Exception as e:
                 print(f"[ONLINE MEMORY WARN] Error loading prototypes: {e}")
@@ -436,7 +431,7 @@ class WasteClassifierInference:
                 "category": cat_match,
                 "confidence": 0.88,
                 "is_relevant": True,
-                "alternatives": [{"category": "Roadside Garbage", "confidence": 0.08}],
+                "alternatives": [{"category": "Open Garbage Dumping", "confidence": 0.08}],
                 "model_name": self.model_name,
                 "model_version": self.model_version,
                 "total_learned_samples": len(self.online_samples),
@@ -670,7 +665,7 @@ class WasteClassifierInference:
                 is_relevant = False
                 relevance_reason = (
                     "No civic cleanliness or infrastructure issue detected in this photo. "
-                    "The photo does not show littering, an open garbage dump, overflowing dustbin, roadside garbage, drainage waste, other cleanliness issues, potholes, a fallen tree, damaged railing, or waterlogging. "
+                    "The photo does not show littering, an open garbage dump, overflowing dustbin, drainage waste, other cleanliness issues, potholes, a fallen tree, damaged railing, or waterlogging. "
                     "Please upload a clear photo of the civic problem."
                 )
 

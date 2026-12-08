@@ -210,7 +210,6 @@ export function detectCategoryFromVisualFeatures(f: ExtractedVisualFeatures | nu
   if (f.edge_density > 0.12 && f.gray_road_ratio > 0.20 && f.saturation < 0.20) return 'cat-09'; // Railing / Parapet Damaged
   if (f.brown_earth_ratio > 0.20 && f.edge_density > 0.10) return 'cat-02'; // Open Garbage Dumping
   if (f.saturation > 0.28 && f.edge_density > 0.09) return 'cat-03'; // Overflowing Dustbin
-  if (f.gray_road_ratio > 0.25 && f.edge_density > 0.09) return 'cat-04'; // Roadside Garbage
   if (f.edge_density > 0.09 && f.saturation > 0.20) return 'cat-01'; // Littering
   return ''; // Clean or unclassified — do NOT default to Littering!
 }

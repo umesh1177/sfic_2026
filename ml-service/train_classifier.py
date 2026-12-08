@@ -13,7 +13,7 @@ import copy
 import random
 import shutil
 import argparse
-from typing import List, Dict
+from typing import List, Dict, Optional
 
 import torch
 import torch.nn as nn
@@ -114,7 +114,6 @@ def bootstrap_sample_dataset(data_dir: str):
         "Littering": ((160, 140, 90), "PLASTIC\nBOTTLE LITTER"),
         "Open_Garbage_Dumping": ((140, 100, 70), "OPEN DUMP\nHEAP"),
         "Overflowing_Dustbin": ((80, 120, 90), "DUSTBIN\nOVERFLOW"),
-        "Roadside_Garbage": ((110, 110, 115), "ROADSIDE\nKERB LITTER"),
         "Drainage_Waste_Accumulation": ((40, 75, 95), "CHOKED DRAIN\nSEWAGE"),
         "Other_Cleanliness_Issues": ((120, 90, 80), "OTHER CLEANLINESS\nISSUES"),
         "Potholes_Degraded_Road": ((95, 95, 100), "POTHOLE\nDEGRADED ROAD"),
@@ -164,7 +163,6 @@ def get_civic_category_index(folder_name: str) -> int:
     mappings = {
         "overflowing dustbin": "Overflowing Dustbin",
         "open garbage dumping": "Open Garbage Dumping",
-        "roadside garbage": "Roadside Garbage",
         "littering": "Littering",
         "drainage waste accumulation": "Drainage / Waste Accumulation",
         "clean not garbage": "Clean / Not Garbage",
@@ -319,7 +317,8 @@ def train_waste_model(
     patience: int = 3,
     start_epoch: int = 1,
     export_only: bool = False,
-    incremental_new: bool = False
+    incremental_new: bool = False,
+    retrain_categories: Optional[List[str]] = None
 ):
     print("=" * 70)
     print("  MY CLEAN NAVSARI - Fast EfficientNet-B0 Waste Classifier Training")
@@ -362,8 +361,56 @@ def train_waste_model(
     ckpt_mtime = os.path.getmtime(output_weights) if os.path.exists(output_weights) else 0.0
     newly_added_items: List[tuple] = []
     affected_classes = set()
+    target_retrain_indices = set()
 
-    if incremental_new:
+    if retrain_categories:
+        for rc in retrain_categories:
+            rc_clean = rc.replace("_", " ").lower().strip()
+            for idx, cat_name in enumerate(CIVIC_CATEGORIES):
+                if cat_name.lower() == rc_clean or cat_name.replace(" / ", " ").lower() == rc_clean:
+                    target_retrain_indices.add(idx)
+                    affected_classes.add(cat_name)
+                    break
+
+    if target_retrain_indices:
+        seen_paths = set()
+        target_by_cls: Dict[int, List[tuple]] = {i: [] for i in target_retrain_indices}
+        replay_by_cls: Dict[int, List[tuple]] = {i: [] for i in range(len(CIVIC_CATEGORIES)) if i not in target_retrain_indices}
+        for path, c_idx in train_ds.samples:
+            if path in seen_paths:
+                continue
+            seen_paths.add(path)
+            fname = os.path.basename(path)
+            if fname.startswith("bootstrap_"):
+                continue
+            if c_idx in target_retrain_indices:
+                target_by_cls[c_idx].append((path, c_idx))
+            else:
+                replay_by_cls[c_idx].append((path, c_idx))
+
+        rng = random.Random(42)
+        retrain_samples: List[tuple] = []
+        max_target_count = max((len(v) for v in target_by_cls.values()), default=1)
+        print(f"[RETRAIN] Completely retraining target categories: {sorted(affected_classes)}")
+        for c_idx, items in target_by_cls.items():
+            if not items:
+                continue
+            print(f"  + [{CIVIC_CATEGORIES[c_idx]}] {len(items)} total training images")
+            if len(items) <= 50:
+                newly_added_items.extend(items)
+            # Balance target classes against each other while covering all images
+            repeat_factor = max(1, round(max_target_count / len(items)))
+            expanded = (items * repeat_factor)[:max(max_target_count, len(items))]
+            retrain_samples.extend(expanded)
+        for c_idx, items in replay_by_cls.items():
+            if items:
+                chosen_replay = rng.sample(items, min(20, len(items)))
+                retrain_samples.extend(chosen_replay)
+        rng.shuffle(retrain_samples)
+        train_ds.samples = retrain_samples
+        start_epoch = max(start_epoch, 2)
+        print(f"[RETRAIN] Dataset size: {len(train_ds.samples)} samples (balanced targeted classes + continual replay).")
+    elif incremental_new:
         seen_paths = set()
         replay_by_cls: Dict[int, List[tuple]] = {i: [] for i in range(len(CIVIC_CATEGORIES))}
         for path, c_idx in train_ds.samples:
@@ -422,12 +469,21 @@ def train_waste_model(
 
     # Instantiate model
     model = NavsariWasteNet(num_classes=len(CIVIC_CATEGORIES), pretrained=True)
+    migrated_head = False
     if os.path.exists(output_weights):
         try:
             ckpt = torch.load(output_weights, map_location=device)
             m_state = model.state_dict()
             compatible = {k: v for k, v in ckpt.items() if k in m_state and v.shape == m_state[k].shape}
+            # Migrate 13-class checkpoint -> 12-class model after removing index 3 ("Roadside Garbage")
+            for head_key in ("classifier.6.weight", "classifier.6.bias"):
+                if head_key in ckpt and head_key in m_state and ckpt[head_key].shape[0] == 13 and m_state[head_key].shape[0] == 12:
+                    keep_indices = [0, 1, 2, 4, 5, 6, 7, 8, 9, 10, 11, 12]
+                    compatible[head_key] = ckpt[head_key][keep_indices]
+                    migrated_head = True
             model.load_state_dict(compatible, strict=False)
+            if migrated_head:
+                print(f"[MIGRATION] Migrated 13-class head -> 12-class head (removed Roadside Garbage index 3).")
             print(f"[PRETRAINED] Loaded {len(compatible)} compatible layer weights from existing checkpoint {output_weights}")
         except Exception as e:
             print(f"[PRETRAINED] Could not load prior checkpoint: {e}")
@@ -453,7 +509,7 @@ def train_waste_model(
     start_time = time.time()
 
     best_new_acc = 0.0
-    if not export_only and start_epoch > 1 and os.path.exists(output_weights):
+    if not export_only and start_epoch > 1 and os.path.exists(output_weights) and not target_retrain_indices and not migrated_head:
         model.eval()
         base_loss = 0.0
         base_correct = 0
@@ -637,14 +693,17 @@ def train_waste_model(
             with open(output_prototypes, "r", encoding="utf-8") as f:
                 old_data = json.load(f)
                 existing_prototypes = old_data.get("prototypes", {})
-                existing_samples = [s for s in old_data.get("samples", []) if s.get("source") != "train_exemplar"]
+                existing_samples = [
+                    s for s in old_data.get("samples", [])
+                    if s.get("source") != "train_exemplar" and s.get("category") in CIVIC_CATEGORIES
+                ]
         except Exception:
             pass
 
     class_features: Dict[str, List[torch.Tensor]] = {c: [] for c in CIVIC_CATEGORIES}
     train_eval_ds = PreprocessedDataset(train_path, transform=val_transforms, is_training=False, shared_cache=train_ds._cache)
 
-    if incremental_new and affected_classes and existing_prototypes:
+    if incremental_new and affected_classes and existing_prototypes and not target_retrain_indices and not migrated_head:
         # Fast targeted centroid update: recompute affected classes + val_loader, keep unaffected centroids
         affected_indices = {CIVIC_CATEGORIES.index(c) for c in affected_classes if c in CIVIC_CATEGORIES}
         train_eval_ds.samples = [
@@ -698,12 +757,11 @@ def train_waste_model(
         ("Invalid_Categories/Non_Overflowed_Dustbin", "Non-Overflowed Dustbin", 20),
         ("Invalid_Categories/Clean_Not_Garbage", "Clean / Not Garbage", 12),
         ("Potholes_Degraded_Road", "Potholes / Degraded Road", 20),
-        ("Open_Garbage_Dumping", "Open Garbage Dumping", 10),
+        ("Open_Garbage_Dumping", "Open Garbage Dumping", 15),
         ("Overflowing_Dustbin", "Overflowing Dustbin", 10),
-        ("Littering", "Littering", 10),
+        ("Littering", "Littering", 25),
         ("Drainage_Waste_Accumulation", "Drainage / Waste Accumulation", 10),
         ("Fallen_Tree_Blockage", "Fallen Tree / Blockage", 10),
-        ("Roadside_Garbage", "Roadside Garbage", 10),
         ("Railing_Parapet_Damaged", "Railing / Parapet Damaged", 10),
     ]
     valid_exts = (".jpg", ".jpeg", ".png", ".webp", ".bmp")
@@ -791,6 +849,7 @@ if __name__ == "__main__":
     parser.add_argument("--start_epoch", type=int, default=1, help="Resume training from specific epoch number")
     parser.add_argument("--export_only", action="store_true", help="Skip training and only evaluate + export prototypes")
     parser.add_argument("--incremental_new", action="store_true", help="Train only newly added images + balanced replay")
+    parser.add_argument("--retrain_categories", nargs="*", default=None, help="Specific category names to retrain completely with replay")
     parser.add_argument("--output", type=str, default="weights/waste_efficientnet_navsari.pt", help="Output model path")
     args = parser.parse_args()
 
@@ -803,5 +862,6 @@ if __name__ == "__main__":
         patience=args.patience,
         start_epoch=args.start_epoch,
         export_only=args.export_only,
-        incremental_new=args.incremental_new
+        incremental_new=args.incremental_new,
+        retrain_categories=args.retrain_categories
     )

@@ -200,15 +200,6 @@ export const DEFAULT_CATEGORIES: ComplaintCategory[] = [
     is_active: true
   },
   {
-    id: 'cat-04',
-    category_name: 'Roadside Garbage',
-    category_name_gu: 'રસ્તા કિનારે કચરો',
-    category_name_hi: 'सड़क किनारे कचरा',
-    description: 'Accumulated debris, plastic packaging, and leaves along roads',
-    icon: 'Truck',
-    is_active: true
-  },
-  {
     id: 'cat-05',
     category_name: 'Drainage / Waste Accumulation',
     category_name_gu: 'ગટર / કચરો જમા થવો',
@@ -351,7 +342,7 @@ const detectCategoryFromText = (text: string, filename: string): string => {
     combined.includes('સડક') ||
     combined.includes('सड़क')
   ) {
-    return 'cat-04'; // Roadside Garbage
+    return 'cat-02'; // Open Garbage Dumping
   }
   if (
     combined.includes('litter') ||
@@ -1587,11 +1578,11 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                   catId: 'cat-05'
                 },
                 {
-                  name: 'Roadside Dump',
+                  name: 'Open Dump',
                   url: 'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
-                  file: 'road_dump.jpg',
-                  desc: 'Heavy roadside dumping of uncollected plastic debris and domestic waste.',
-                  catId: 'cat-04'
+                  file: 'open_dump.jpg',
+                  desc: 'Heavy open dumping of uncollected plastic debris and domestic waste.',
+                  catId: 'cat-02'
                 }
               ].map((s, i) => (
                 <button

@@ -389,7 +389,6 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
               <option value="Overflowing Dustbin">Overflowing Dustbin</option>
               <option value="Open Garbage Dumping">Open Garbage Dumping</option>
               <option value="Littering">Littering</option>
-              <option value="Roadside Garbage">Roadside Garbage</option>
               <option value="Drainage">Drainage Blockage</option>
             </select>
           </div>

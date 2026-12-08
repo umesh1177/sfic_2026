@@ -203,7 +203,7 @@ export const ComplaintsTrendView: React.FC<ComplaintsTrendViewProps> = ({ wardNu
               className="text-xs font-bold text-slate-700 bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 focus:ring-2 focus:ring-[#095c54] outline-none"
             >
               <option value="all">All Categories Combined</option>
-              <option value="Roadside Garbage">Roadside Garbage</option>
+              <option value="Littering">Littering</option>
               <option value="Open Garbage Dumping">Open Garbage Dumping</option>
               <option value="Overflowing Dustbins">Overflowing Dustbins</option>
               <option value="Drainage Issues">Drainage &amp; Waterlogging</option>

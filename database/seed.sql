@@ -8,7 +8,6 @@ INSERT INTO complaint_categories (id, category_name, category_name_gu, category_
 ('11111111-1111-1111-1111-111111111101', 'Littering', 'કચરો ફેંકવો', 'कचरा फैलाना', 'Public litter on streets, sidewalks, and market areas', 'Trash2'),
 ('11111111-1111-1111-1111-111111111102', 'Open Garbage Dumping', 'ખુલ્લામાં કચરો ઠાલવવો', 'खुले में कचरा डंपिंग', 'Unauthorized garbage dump heaps on vacant plots or roadside', 'AlertTriangle'),
 ('11111111-1111-1111-1111-111111111103', 'Overflowing Dustbin', 'ઉભરાતી કચરાપેટી', 'कूड़ेदान का ओवरफ्लो', 'Community dustbins and municipal bins overflowing with waste', 'Archive'),
-('11111111-1111-1111-1111-111111111104', 'Roadside Garbage', 'રસ્તા કિનારે કચરો', 'सड़क किनारे कचरा', 'Accumulated debris, plastic packaging, and leaves along roads', 'Truck'),
 ('11111111-1111-1111-1111-111111111105', 'Drainage / Waste Accumulation', 'ગટર / કચરો જમા થવો', 'नाली या जल जमाव और कचरा', 'Choked drains, sewage overflow, and stagnant filthy waste water', 'Droplets'),
 ('11111111-1111-1111-1111-111111111106', 'Other Cleanliness Issues', 'અન્ય સ્વચ્છતા સમસ્યાઓ', 'अन्य स्वच्छता समस्याएं', 'Dead animal disposal, construction debris, or public toilet issues', 'HelpCircle')
 ON CONFLICT (category_name) DO NOTHING;

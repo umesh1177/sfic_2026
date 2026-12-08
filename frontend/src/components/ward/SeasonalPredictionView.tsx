@@ -261,12 +261,12 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
     const categoryByMonth: Record<number, Array<{ category: string; area: string; landmark: string; latOffset: number; lngOffset: number }>> = {
       // Winter (Dec, Jan, Feb)
       11: [
-        { category: 'Roadside Garbage', area: 'Lunsikui Tower Road Promenade', landmark: 'Opposite Gandhi Smriti Hall', latOffset: 0.0012, lngOffset: 0.0014 },
+        { category: 'Littering', area: 'Lunsikui Tower Road Promenade', landmark: 'Opposite Gandhi Smriti Hall', latOffset: 0.0012, lngOffset: 0.0014 },
         { category: 'Overflowing Dustbins', area: 'Mota Bazaar Commercial Gate', landmark: 'Near Clock Tower', latOffset: 0.0024, lngOffset: 0.0018 },
         { category: 'Open Garbage Dumping', area: 'Junathana Approach Corridor', landmark: 'Near Junathana Post Office', latOffset: -0.0015, lngOffset: -0.0010 }
       ],
       0: [
-        { category: 'Roadside Garbage', area: 'Dudhiya Talao East Lake Edge', landmark: 'Near Dudhiya Talao Pavilion', latOffset: 0.0018, lngOffset: 0.0022 },
+        { category: 'Littering', area: 'Dudhiya Talao East Lake Edge', landmark: 'Near Dudhiya Talao Pavilion', latOffset: 0.0018, lngOffset: 0.0022 },
         { category: 'Dead Animal Removal', area: 'Vijalpor Crossing', landmark: 'Near Old Water Tank', latOffset: -0.0022, lngOffset: 0.0015 },
         { category: 'Open Garbage Dumping', area: 'Station Road Market Footpath', landmark: 'Near Railway Platform 1 Approach', latOffset: 0.0031, lngOffset: -0.0012 }
       ],
@@ -306,18 +306,18 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
       ],
       8: [
         { category: 'Potholes', area: 'Tower Road Main Corridor', landmark: 'Near Central Plaza', latOffset: 0.0011, lngOffset: 0.0012 },
-        { category: 'Roadside Garbage', area: 'Ashapuri Sub-district Link', landmark: 'Near Ashapuri Garden Gate 2', latOffset: -0.0014, lngOffset: 0.0023 }
+        { category: 'Littering', area: 'Ashapuri Sub-district Link', landmark: 'Near Ashapuri Garden Gate 2', latOffset: -0.0014, lngOffset: 0.0023 }
       ],
       // Post-Monsoon / Festive (Oct, Nov)
       9: [
         { category: 'Open Garbage Dumping', area: 'Mota Bazaar Commercial Yard', landmark: 'Near Festive Garba Ground', latOffset: 0.0022, lngOffset: 0.0015 },
-        { category: 'Roadside Garbage', area: 'Lunsikui Festival Pavilion', landmark: 'Inside Lunsikui Grounds', latOffset: 0.0014, lngOffset: -0.0012 },
+        { category: 'Littering', area: 'Lunsikui Festival Pavilion', landmark: 'Inside Lunsikui Grounds', latOffset: 0.0014, lngOffset: -0.0012 },
         { category: 'Overflowing Dustbins', area: 'Fuwara Circle Shopping Hub', landmark: 'Near Central Bank Building', latOffset: 0.0026, lngOffset: 0.0012 }
       ],
       10: [
         { category: 'Open Garbage Dumping', area: 'Mota Bazaar Sweet Mart Corridor', landmark: 'Opposite Clock Tower Market', latOffset: 0.0025, lngOffset: 0.0016 },
         { category: 'Overflowing Dustbins', area: 'Station Road Retail Plaza', landmark: 'Near Railway Station Road', latOffset: 0.0034, lngOffset: -0.0014 },
-        { category: 'Roadside Garbage', area: 'Junathana Commercial Lane', landmark: 'Near Navsari Municipal Office', latOffset: -0.0012, lngOffset: -0.0011 }
+        { category: 'Littering', area: 'Junathana Commercial Lane', landmark: 'Near Navsari Municipal Office', latOffset: -0.0012, lngOffset: -0.0011 }
       ]
     };
 
@@ -863,7 +863,7 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
               <option value="Drainage Issues">Drainage Issues</option>
               <option value="Waterlogging">Waterlogging</option>
               <option value="Potholes">Potholes</option>
-              <option value="Roadside Garbage">Roadside Garbage</option>
+              <option value="Littering">Littering</option>
               <option value="Dead Animal Removal">Dead Animal Removal</option>
             </select>
           </div>

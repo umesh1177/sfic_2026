@@ -330,12 +330,11 @@ VALUES (
     TRUE
 );
 
--- 2. Seed 6 Categories
+-- 2. Seed Categories
 INSERT INTO complaint_categories (id, category_name, category_name_gu, category_name_hi, description, icon) VALUES
 ('cat-01', 'Littering', 'કચરો ફેંકવો / પ્લાસ્ટિક', 'कचरा फैलाना / प्लास्टिक', 'Discarded plastic bottles, packets, and litter in public spots', 'Trash2'),
 ('cat-02', 'Open Garbage Dumping', 'ખુલ્લામાં કચરો નાખવો', 'खुले में कचरा फेंकना', 'Illegal heaps of uncollected domestic or commercial waste', 'AlertTriangle'),
 ('cat-03', 'Overflowing Dustbin', 'ઉભરાતી કચરાપેટી', 'कचरे का डिब्बा भर जाना', 'Public community dustbin completely filled and overflowing', 'Archive'),
-('cat-04', 'Roadside Garbage', 'રસ્તા કિનારે કચરો', 'सड़क किनारे कचरा', 'Accumulated debris, plastic packaging, and leaves along roads', 'Truck'),
 ('cat-05', 'Drainage / Waste Accumulation', 'ગટર / કચરો જમા થવો', 'नाली या जल जमाव और कचरा', 'Choked drains, sewage overflow, and stagnant filthy waste water', 'Droplets'),
 ('cat-06', 'Other Cleanliness Issues', 'અન્ય સ્વચ્છતા સમસ્યાઓ', 'अन्य स्वच्छता समस्याएं', 'Dead animal disposal, construction debris, or public toilet issues', 'HelpCircle');
 
@@ -380,7 +379,7 @@ INSERT INTO complaints (
       (
         'c1111111-1111-1111-1111-111111111102', 'NMC-2026-10019',
         'c0000000-0000-0000-0000-000000000001', 'Harshil Mehta', '+919876543210',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Accumulated waste and dry leaves cleared from Station Road market corner.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
         'https://images.unsplash.com/photo-1584467735871-8e85353a8413?auto=format&fit=crop&w=800&q=80',
@@ -454,7 +453,7 @@ INSERT INTO complaints (
       (
         'c1111111-1111-1111-1111-111111111108', 'NMC-2026-12002',
         'c0000000-0000-0000-0000-000000000002', 'Priya Shah', '+919876543211',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Debris and dry branches cleared successfully from Tariacolony residential street.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
         'https://images.unsplash.com/photo-1584467735871-8e85353a8413?auto=format&fit=crop&w=800&q=80',
@@ -479,7 +478,7 @@ INSERT INTO complaints (
       (
         'c1111111-1111-1111-1111-111111111110', 'NMC-2026-10001',
         'c0000000-0000-0000-0000-000000000002', 'Priya Shah', '+919876543211',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Industrial packaging debris piled up on Kabilpore GIDC access road.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80', NULL,
         20.9600, 72.9200,

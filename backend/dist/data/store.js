@@ -41,18 +41,6 @@ const initialCategories = [
         created_at: '2026-10-01T08:00:00Z'
     },
     {
-        id: 'cat-04',
-        category_name: 'Roadside Garbage',
-        category_name_gu: 'રસ્તા કિનારે કચરો',
-        category_name_hi: 'सड़क किनारे कचरा',
-        description: 'Accumulated debris, plastic packaging, and leaves along roads',
-        icon: 'Truck',
-        is_active: true,
-        max_approval_days: 2,
-        max_work_days: 3,
-        created_at: '2026-10-01T08:00:00Z'
-    },
-    {
         id: 'cat-05',
         category_name: 'Drainage / Waste Accumulation',
         category_name_gu: 'ગટર / કચરો જમા થવો',
@@ -630,7 +618,7 @@ const initialComplaints = [
         complaint_number: 'NMC-2026-30004',
         citizen_id: defaultCitizenId,
         citizen_name: 'Harshil Mehta',
-        category_id: 'cat-04',
+        category_id: 'cat-02',
         category_name: 'Commercial Packaging Waste',
         location: {
             id: 'loc-cit-04',

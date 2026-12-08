@@ -146,7 +146,7 @@ export async function seedEssentialComplaints(): Promise<void> {
       (
         'c1111111-1111-1111-1111-111111111102', 'NMC-2026-10019',
         'c0000000-0000-0000-0000-000000000001', 'Harshil Mehta', '+919876543210',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Accumulated waste and dry leaves cleared from Station Road market corner.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
         'https://images.unsplash.com/photo-1584467735871-8e85353a8413?auto=format&fit=crop&w=800&q=80',
@@ -220,7 +220,7 @@ export async function seedEssentialComplaints(): Promise<void> {
       (
         'c1111111-1111-1111-1111-111111111108', 'NMC-2026-12002',
         'c0000000-0000-0000-0000-000000000002', 'Priya Shah', '+919876543211',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Debris and dry branches cleared successfully from Tariacolony residential street.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80',
         'https://images.unsplash.com/photo-1584467735871-8e85353a8413?auto=format&fit=crop&w=800&q=80',
@@ -245,7 +245,7 @@ export async function seedEssentialComplaints(): Promise<void> {
       (
         'c1111111-1111-1111-1111-111111111110', 'NMC-2026-10001',
         'c0000000-0000-0000-0000-000000000002', 'Priya Shah', '+919876543211',
-        'cat-04', 'Roadside Garbage',
+        'cat-02', 'Open Garbage Dumping',
         'Industrial packaging debris piled up on Kabilpore GIDC access road.', 'en',
         'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80', NULL,
         20.9600, 72.9200,

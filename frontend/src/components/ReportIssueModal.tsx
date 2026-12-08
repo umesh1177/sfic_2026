@@ -294,7 +294,7 @@ export const ReportIssueModal: React.FC<ReportIssueModalProps> = ({
                 {[
                   { name: 'Overflowing Bin', url: 'https://images.unsplash.com/photo-1605600659908-0ef719419d41?auto=format&fit=crop&w=800&q=80', file: 'dustbin_overflow.jpg' },
                   { name: 'Choked Gutter', url: 'https://images.unsplash.com/photo-1596461404969-9ae70f2830c1?auto=format&fit=crop&w=800&q=80', file: 'gutter_drainage.jpg' },
-                  { name: 'Roadside Debris', url: 'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80', file: 'road_dump.jpg' }
+                  { name: 'Open Dump Heap', url: 'https://images.unsplash.com/photo-1530587191325-3db32d826c18?auto=format&fit=crop&w=800&q=80', file: 'open_dump.jpg' }
                 ].map((s, i) => (
                   <button
                     key={i}
