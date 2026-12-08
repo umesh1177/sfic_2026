@@ -1945,7 +1945,9 @@ export class AdminController {
       const totalComplaints = enrichedComplaints.length;
       const resolvedComplaints = enrichedComplaints.filter(c => RESOLVED_STATUSES.has(c.status)).length;
       const rejectedComplaints = enrichedComplaints.filter(c => c.status === 'rejected').length;
-      const reopenedComplaints = enrichedComplaints.filter(c => c.status === 'reopened').length;
+      const reopenedComplaints = enrichedComplaints.filter(
+        c => c.status === 'reopened' || Number((c as any).reopen_count || 0) > 0
+      ).length;
       const activeComplaints = enrichedComplaints.filter(c => !CLOSED_OR_REJECTED.has(c.status)).length;
       const pendingApproval = enrichedComplaints.filter(
         c => c.status === 'submitted' || c.status === 'under_review'

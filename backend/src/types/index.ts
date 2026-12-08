@@ -208,6 +208,15 @@ export interface Complaint {
   upvotes_count?: number;
   updated_at?: string;
   resolved_image_url?: string;
+  reopen_count?: number;
+  reopen_request?: {
+    id: string;
+    complaint_id: string;
+    reason: string;
+    citizen_name?: string;
+    requested_at: string;
+    status: 'pending' | 'approved' | 'dismissed';
+  };
   allow_anywhere_attendance?: boolean;
 }
 

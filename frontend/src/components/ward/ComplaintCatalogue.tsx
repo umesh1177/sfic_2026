@@ -98,7 +98,12 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
   const fetchComplaints = async (silent = false) => {
     if (!silent) setLoading(true);
     try {
-      const targetStatus = catalogueView === 'resolved' ? 'resolved' : (status !== 'all' ? status : undefined);
+      const targetStatus =
+        catalogueView === 'resolved'
+          ? 'resolved'
+          : status !== 'all'
+            ? status
+            : 'active';
       const res = await api.getWardComplaints({
         search,
         status: targetStatus,
@@ -518,6 +523,11 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
                             Reopened ×{complaint.reopen_count}
                           </span>
                         )}
+                        {complaint.reopen_request?.status === 'pending' && (
+                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 border border-rose-300">
+                            Red Flag Reopen Request
+                          </span>
+                        )}
                       </div>
                       <p className="text-xs font-extrabold text-[#0f2925] mt-0.5 truncate max-w-xs">
                         {complaint.category_name}
@@ -743,6 +753,11 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
                     {complaint.reopen_count > 0 && (
                       <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-purple-100 text-purple-800">
                         Reopened ×{complaint.reopen_count}
+                      </span>
+                    )}
+                    {complaint.reopen_request?.status === 'pending' && (
+                      <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300">
+                        Red Flag Reopen Request
                       </span>
                     )}
                   </div>

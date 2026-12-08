@@ -1424,7 +1424,9 @@ export class AIAnalyticsService {
       .slice(0, 8)
       .map((cl, idx) => {
         const incidentCount = cl.items.length;
-        const reopenCount = cl.items.filter(i => String(i.status || '').toLowerCase() === 'reopened').length;
+        const reopenCount = cl.items.filter(
+          i => String(i.status || '').toLowerCase() === 'reopened' || Number((i as any).reopen_count || 0) > 0
+        ).length;
         const reopenRatePct = incidentCount > 0 ? Number(((reopenCount / incidentCount) * 100).toFixed(1)) : 0;
 
         // Dominant category

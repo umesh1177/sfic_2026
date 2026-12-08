@@ -760,19 +760,91 @@ export class DbRepository {
     return found || null;
   }
 
+  public static async submitReopenRequest(
+    id: string,
+    reason: string,
+    citizenName?: string
+  ): Promise<{ complaint: Complaint; reopen_request: any } | null> {
+    const cleanReason = (reason || 'Unsatisfactory resolution').trim();
+    const reopenRequest = {
+      id: `rr-${Date.now()}`,
+      complaint_id: id,
+      reason: cleanReason,
+      citizen_name: citizenName || 'Anonymous Citizen',
+      requested_at: new Date().toISOString(),
+      status: 'pending' as const
+    };
+
+    if (isDbConnected()) {
+      try {
+        const updateRes = await pool.query(
+          `UPDATE complaints SET reopen_request = $1::jsonb, updated_at = NOW() WHERE id = $2 OR complaint_number = $2 RETURNING *`,
+          [JSON.stringify(reopenRequest), id]
+        );
+        if (updateRes.rows.length > 0) {
+          const row = updateRes.rows[0];
+          await pool.query(
+            `INSERT INTO complaint_activity_logs (complaint_id, status, note, actor_name, actor_role)
+             VALUES ($1, $2, $3, $4, 'citizen')`,
+            [row.id, row.status || 'resolved', `Citizen requested reopen: ${cleanReason}`, citizenName || 'Anonymous Citizen']
+          ).catch(() => {});
+          const mapped = this.mapComplaintRow(row);
+          (mapped as any).reopen_request = reopenRequest;
+          const sIdx = store.complaints.findIndex(comp => comp.id === row.id || comp.complaint_number === row.complaint_number);
+          if (sIdx !== -1) {
+            (store.complaints[sIdx] as any).reopen_request = reopenRequest;
+            store.complaints[sIdx].updated_at = reopenRequest.requested_at;
+          } else {
+            store.complaints.unshift(mapped);
+          }
+          return { complaint: mapped, reopen_request: reopenRequest };
+        }
+      } catch (err: any) {
+        console.error('[DB REPO ERROR - submitReopenRequest]:', err.message);
+      }
+    }
+
+    const c = store.complaints.find(comp => comp.id === id || comp.complaint_number === id);
+    if (c) {
+      (c as any).reopen_request = reopenRequest;
+      c.updated_at = reopenRequest.requested_at;
+      if (!c.activity_logs) c.activity_logs = [];
+      c.activity_logs.push({
+        id: `log-${Date.now()}`,
+        complaint_id: c.id,
+        status: c.status,
+        note: `Citizen requested reopen: ${cleanReason}`,
+        actor_name: c.citizen_name || citizenName || 'Anonymous Citizen',
+        actor_role: 'citizen',
+        created_at: reopenRequest.requested_at
+      });
+      return { complaint: c, reopen_request: reopenRequest };
+    }
+    return null;
+  }
+
   public static async reopenComplaint(id: string, reason: string): Promise<Complaint | null> {
     if (isDbConnected()) {
       try {
         const updateRes = await pool.query(
-          `UPDATE complaints SET status = 'reopened', updated_at = NOW() WHERE id = $1 RETURNING *`,
+          `UPDATE complaints
+           SET status = 'reopened',
+               reopen_count = COALESCE(reopen_count, 0) + 1,
+               reopen_request = CASE
+                 WHEN reopen_request IS NOT NULL THEN reopen_request || '{"status":"approved"}'::jsonb
+                 ELSE NULL
+               END,
+               updated_at = NOW()
+           WHERE id = $1 OR complaint_number = $1
+           RETURNING *`,
           [id]
         );
         if (updateRes.rows.length > 0) {
           await pool.query(
             `INSERT INTO complaint_activity_logs (complaint_id, status, note, actor_name, actor_role)
              VALUES ($1, 'reopened', $2, 'Citizen Reporter', 'citizen')`,
-            [id, `Complaint reopened by citizen: ${reason}`]
-          );
+            [updateRes.rows[0].id, `Complaint reopened: ${reason}`]
+          ).catch(() => {});
           return this.mapComplaintRow(updateRes.rows[0]);
         }
       } catch (err: any) {
@@ -780,15 +852,19 @@ export class DbRepository {
       }
     }
 
-    const c = store.complaints.find(comp => comp.id === id);
+    const c = store.complaints.find(comp => comp.id === id || comp.complaint_number === id);
     if (c) {
       c.status = 'reopened';
+      (c as any).reopen_count = Number((c as any).reopen_count || 0) + 1;
+      if ((c as any).reopen_request) {
+        (c as any).reopen_request = { ...(c as any).reopen_request, status: 'approved' };
+      }
       c.updated_at = new Date().toISOString();
       c.activity_logs.push({
         id: `log-${Date.now()}`,
         complaint_id: c.id,
         status: 'reopened',
-        note: `Complaint reopened by citizen: ${reason}`,
+        note: `Complaint reopened: ${reason}`,
         actor_name: c.citizen_name,
         actor_role: 'citizen',
         created_at: new Date().toISOString()
@@ -4066,8 +4142,10 @@ export class DbRepository {
       submitted_at: r.submitted_at,
       resolved_at: r.resolved_at || undefined,
       updated_at: r.updated_at,
+      reopen_count: Number(r.reopen_count || 0),
+      reopen_request: r.reopen_request || undefined,
       activity_logs: []
-    };
+    } as Complaint;
   }
 
   // =========================================================================
@@ -5975,6 +6053,8 @@ export class DbRepository {
         ALTER TABLE work_assignments ADD COLUMN IF NOT EXISTS team_id VARCHAR(100);
         ALTER TABLE work_assignments ADD COLUMN IF NOT EXISTS team_name VARCHAR(150);
         ALTER TABLE complaints ADD COLUMN IF NOT EXISTS allow_anywhere_attendance BOOLEAN DEFAULT false;
+        ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reopen_request JSONB;
+        ALTER TABLE complaints ADD COLUMN IF NOT EXISTS reopen_count INT DEFAULT 0;
         ALTER TABLE work_assignments ADD COLUMN IF NOT EXISTS allow_anywhere_attendance BOOLEAN DEFAULT false;
       `);
 

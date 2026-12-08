@@ -67,6 +67,7 @@ exports.apiRouter.get('/complaints/feedback', softAuthenticate, complaintsContro
 exports.apiRouter.get('/complaints/:id', softAuthenticate, complaintsController_js_1.ComplaintsController.getComplaintById);
 exports.apiRouter.delete('/complaints/:id', auth_js_1.authenticate, complaintsController_js_1.ComplaintsController.deleteComplaint);
 exports.apiRouter.post('/complaints/:id/feedback', auth_js_1.authenticate, complaintsController_js_1.ComplaintsController.submitFeedback);
+exports.apiRouter.post('/complaints/:id/request-reopen', auth_js_1.authenticate, complaintsController_js_1.ComplaintsController.requestReopen);
 exports.apiRouter.post('/complaints/:id/reopen', auth_js_1.authenticate, complaintsController_js_1.ComplaintsController.reopenComplaint);
 exports.apiRouter.post('/complaints/:id/follow', softAuthenticate, complaintsController_js_1.ComplaintsController.toggleFollow);
 exports.apiRouter.post('/complaints/:id/raise-count', softAuthenticate, complaintsController_js_1.ComplaintsController.raiseCount);
