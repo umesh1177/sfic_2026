@@ -7,26 +7,94 @@ import {
   Info,
   Sparkles
 } from 'lucide-react';
-import { MapContainer, TileLayer, Marker, Popup, Tooltip, Circle, useMap } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, Tooltip, Circle, GeoJSON, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { api } from '../../services/api.js';
 import { useRealtimeRefresh } from '../../services/realtime.js';
 import { WardHotspot } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { ComplaintDetailsModal } from './ComplaintDetailsModal.js';
+import { OFFICIAL_NAVSARI_WARDS_GEOJSON } from '../../config/mapConfig.js';
 
 interface HotspotsMapProps {
   ward?: number;
   lang?: Language;
 }
 
-// Controller component to animate map view when a hotspot is selected
-function MapRecenter({ center }: { center: [number, number] }) {
+// Viewport controller: fits all hotspots zoomed out on overview/load, or focuses selected spot only when clicked, never locking user's manual zoom
+function HotspotViewportController({
+  hotspots,
+  selectedHotspot,
+  fitAllTick,
+  focusTick
+}: {
+  hotspots: WardHotspot[];
+  selectedHotspot: WardHotspot | null;
+  fitAllTick: number;
+  focusTick: number;
+}) {
   const map = useMap();
+
   useEffect(() => {
-    map.flyTo(center, 16, { duration: 1 });
-  }, [center, map]);
+    if (hotspots.length === 0) return;
+    if (hotspots.length === 1) {
+      map.flyTo([hotspots[0].latitude, hotspots[0].longitude], 14, { duration: 0.6 });
+      return;
+    }
+    const bounds = L.latLngBounds(hotspots.map(h => [h.latitude, h.longitude] as [number, number]));
+    map.fitBounds(bounds, { padding: [48, 48], maxZoom: 14, animate: true });
+  }, [fitAllTick, hotspots.length, map]);
+
+  useEffect(() => {
+    if (focusTick === 0 || !selectedHotspot) return;
+    const targetZoom = Math.max(map.getZoom(), 16);
+    map.flyTo([selectedHotspot.latitude, selectedHotspot.longitude], targetZoom, { duration: 0.6 });
+  }, [focusTick, map]);
+
   return null;
+}
+
+function HotspotZoomControls({ onFitAll }: { onFitAll: () => void }) {
+  const map = useMap();
+  return (
+    <div className="absolute top-3 right-3 z-[400] flex flex-col gap-1.5">
+      <div className="flex flex-col rounded-xl overflow-hidden bg-white/95 backdrop-blur-xs border border-slate-200 shadow-md">
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            map.zoomIn();
+          }}
+          className="px-2.5 py-1 text-sm font-black text-[#095c54] hover:bg-emerald-50 transition border-b border-slate-200"
+          title="Zoom In"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            map.zoomOut();
+          }}
+          className="px-2.5 py-1 text-sm font-black text-[#095c54] hover:bg-emerald-50 transition"
+          title="Zoom Out"
+        >
+          −
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={e => {
+          e.stopPropagation();
+          onFitAll();
+        }}
+        className="px-2.5 py-1 rounded-xl bg-white/95 backdrop-blur-xs border border-slate-200 text-[10px] font-black text-[#095c54] hover:bg-emerald-50 shadow-md transition whitespace-nowrap"
+        title="Zoom out to show all hotspots"
+      >
+        Zoom Out All
+      </button>
+    </div>
+  );
 }
 
 // Custom Leaflet DivIcon for pins based on frequency level
@@ -69,9 +137,12 @@ const createHotspotIcon = (frequency: string, isSelected: boolean) => {
 
 export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' }) => {
   const [hotspots, setHotspots] = useState<WardHotspot[]>([]);
+  const [wardsGeoJson, setWardsGeoJson] = useState<any>(OFFICIAL_NAVSARI_WARDS_GEOJSON);
   const [loading, setLoading] = useState<boolean>(true);
   const [selectedHotspot, setSelectedHotspot] = useState<WardHotspot | null>(null);
   const [selectedComplaintId, setSelectedComplaintId] = useState<string | null>(null);
+  const [fitAllTick, setFitAllTick] = useState<number>(0);
+  const [focusTick, setFocusTick] = useState<number>(0);
 
   // Filters
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
@@ -80,7 +151,17 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
   const t = translations[lang];
 
   // Default coordinate center based on officer's ward
-  const defaultWardCoords: [number, number] = ward === 8 ? [20.9410, 72.9350] : [20.9470, 72.9280];
+  const defaultWardCoords: [number, number] = ward === 8 ? [20.9410, 72.9350] : [20.9325, 72.9280];
+
+  useEffect(() => {
+    api.getWardsGeoJson()
+      .then((res: any) => {
+        if (res?.data?.type === 'FeatureCollection') {
+          setWardsGeoJson(res.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
 
   const fetchHotspots = async () => {
     setLoading(true);
@@ -211,8 +292,10 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
           ) : (
             <MapContainer
               center={mapCenter}
-              zoom={15}
-              scrollWheelZoom={false}
+              zoom={13}
+              minZoom={10}
+              maxZoom={19}
+              scrollWheelZoom={true}
               className="h-full w-full z-0"
             >
               <TileLayer
@@ -220,11 +303,34 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
               />
 
-              {selectedHotspot && (
-                <MapRecenter center={[selectedHotspot.latitude, selectedHotspot.longitude]} />
+              {wardsGeoJson?.features?.length > 0 && (
+                <GeoJSON
+                  key={`hotspot-wards-${ward}-${wardsGeoJson.features.length}`}
+                  data={wardsGeoJson}
+                  style={(feature: any) => {
+                    const wn = Number(feature?.properties?.ward_number || 0);
+                    const isWard = wn === ward;
+                    return {
+                      color: isWard ? '#095c54' : '#94a3b8',
+                      weight: isWard ? 2 : 1,
+                      dashArray: isWard ? undefined : '4 4',
+                      fillColor: isWard ? '#10b981' : '#cbd5e1',
+                      fillOpacity: isWard ? 0.08 : 0.02
+                    };
+                  }}
+                />
               )}
 
-              {/* Render Every Hotspot in Officer's Ward with Permanent Location Name Tooltip */}
+              <HotspotViewportController
+                hotspots={hotspots}
+                selectedHotspot={selectedHotspot}
+                fitAllTick={fitAllTick}
+                focusTick={focusTick}
+              />
+
+              <HotspotZoomControls onFitAll={() => setFitAllTick(v => v + 1)} />
+
+              {/* Render Every Hotspot in Officer's Ward with Location Name Tooltip */}
               {hotspots.map(hs => {
                 const isSelected = selectedHotspot?.id === hs.id;
                 const circleColor = hs.frequency_level === 'high' ? '#ef4444' : hs.frequency_level === 'medium' ? '#f59e0b' : '#10b981';
@@ -235,19 +341,22 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                       position={[hs.latitude, hs.longitude]}
                       icon={createHotspotIcon(hs.frequency_level, isSelected)}
                       eventHandlers={{
-                        click: () => setSelectedHotspot(hs)
+                        click: () => {
+                          setSelectedHotspot(hs);
+                          setFocusTick(v => v + 1);
+                        }
                       }}
                     >
-                      {/* Permanent Location Name Tooltip on Every Pin! */}
+                      {/* Permanent Location Name Tooltip on Every Pin */}
                       <Tooltip
                         permanent
                         direction="top"
                         offset={[0, -28]}
                         className="hotspot-permanent-tooltip"
                       >
-                        <div className="font-black text-[11px] text-slate-900 bg-white/95 px-2.5 py-1 rounded-xl shadow-md border border-slate-200 flex items-center gap-1.5 whitespace-nowrap">
+                        <div className="font-black text-[11px] text-slate-900 bg-white/95 px-2.5 py-1 rounded-xl shadow-md border border-slate-200 flex items-center gap-1.5 whitespace-nowrap max-w-[200px] truncate">
                           <span
-                            className={`w-2 h-2 rounded-full ${
+                            className={`w-2 h-2 rounded-full shrink-0 ${
                               hs.frequency_level === 'high'
                                 ? 'bg-red-500 animate-pulse'
                                 : hs.frequency_level === 'medium'
@@ -255,7 +364,7 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                                 : 'bg-emerald-500'
                             }`}
                           />
-                          <span>{hs.title || hs.locality || `Ward ${ward}`}</span>
+                          <span className="truncate">{hs.locality || hs.title || `Ward ${ward}`}</span>
                         </div>
                       </Tooltip>
 
@@ -306,7 +415,10 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
               {hotspots.map(hs => (
                 <button
                   key={hs.id}
-                  onClick={() => setSelectedHotspot(hs)}
+                  onClick={() => {
+                    setSelectedHotspot(hs);
+                    setFocusTick(v => v + 1);
+                  }}
                   className={`px-3 py-1.5 rounded-xl text-xs font-extrabold whitespace-nowrap transition flex items-center gap-1.5 shrink-0 ${
                     selectedHotspot?.id === hs.id
                       ? 'bg-[#095c54] text-white shadow-xs'

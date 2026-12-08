@@ -92,20 +92,63 @@ interface ReportIssuePageProps {
   onNavigateToComplaints: () => void;
 }
 
-// Controller component to smoothly fly/pan map to target position
-function MapCenterController({ center }: { center: [number, number] }) {
+// Controller component to fly map ONLY on programmatic moves (dropdown change, Reset/Center, Locate Me), never overriding user zoom or drag
+function MapCenterController({ center, moveTick }: { center: [number, number]; moveTick: number }) {
   const map = useMap();
   useEffect(() => {
-    const cur = map.getCenter();
-    const dist = Math.hypot(cur.lat - center[0], cur.lng - center[1]);
-    if (dist > 0.00005) {
-      map.flyTo(center, Math.max(map.getZoom(), 15), { duration: 0.8 });
-    }
-  }, [center, map]);
+    if (moveTick === 0) return;
+    const targetZoom = Math.max(map.getZoom(), 13);
+    map.flyTo(center, targetZoom, { duration: 0.7 });
+  }, [moveTick, map]);
   return null;
 }
 
-// Map event listener: updates picked location as user drags or clicks the map
+// Explicit Zoom In / Zoom Out / Full Navsari View controls inside map
+function MapZoomControls({ onResetCityView }: { onResetCityView: () => void }) {
+  const map = useMap();
+  return (
+    <div className="absolute top-2.5 right-2.5 z-[25] flex flex-col gap-1.5">
+      <div className="flex flex-col rounded-xl overflow-hidden bg-white/95 backdrop-blur-md border border-[#b8e0d7] shadow-md">
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            map.zoomIn();
+          }}
+          className="px-2.5 py-1.5 text-sm font-black text-[#095c54] hover:bg-[#e6f4f1] transition border-b border-slate-200"
+          title="Zoom In"
+        >
+          +
+        </button>
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            map.zoomOut();
+          }}
+          className="px-2.5 py-1.5 text-sm font-black text-[#095c54] hover:bg-[#e6f4f1] transition"
+          title="Zoom Out"
+        >
+          −
+        </button>
+      </div>
+      <button
+        type="button"
+        onClick={e => {
+          e.stopPropagation();
+          map.flyTo(MAP_CONFIG.center, 12, { duration: 0.6 });
+          onResetCityView();
+        }}
+        className="px-2.5 py-1 rounded-xl bg-white/95 backdrop-blur-md border border-[#b8e0d7] text-[10px] font-black text-[#095c54] hover:bg-[#e6f4f1] shadow-md transition whitespace-nowrap"
+        title="Zoom out to see all 13 Navsari wards"
+      >
+        Zoom Out All
+      </button>
+    </div>
+  );
+}
+
+// Map event listener: updates picked location as user drags or clicks the map without resetting their zoom level
 function MapMoveListener({ onLocationChanged }: { onLocationChanged: (lat: number, lng: number) => void }) {
   const map = useMapEvents({
     dragend() {
@@ -114,7 +157,7 @@ function MapMoveListener({ onLocationChanged }: { onLocationChanged: (lat: numbe
     },
     click(e) {
       const [cLat, cLng] = clampToNavsariBounds(e.latlng.lat, e.latlng.lng);
-      map.flyTo([cLat, cLng], Math.max(map.getZoom(), 15), { duration: 0.45 });
+      map.panTo([cLat, cLng], { animate: true, duration: 0.4 });
       onLocationChanged(cLat, cLng);
     }
   });
@@ -353,9 +396,14 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   const [selectedWardNumber, setSelectedWardNumber] = useState<number>(3);
   const [isManualWardSelected, setIsManualWardSelected] = useState<boolean>(false);
   const [mapCenter, setMapCenter] = useState<[number, number]>(MAP_CONFIG.center);
+  const [programmaticMoveTick, setProgrammaticMoveTick] = useState<number>(0);
+  const mapCenterRef = useRef<[number, number]>(MAP_CONFIG.center);
+  const hasUserPickedLocationRef = useRef<boolean>(false);
+  const reverseGeocodeSeqRef = useRef<number>(0);
   const [isOutsideNavsariGps, setIsOutsideNavsariGps] = useState<boolean>(false);
   const [wardsGeoJson, setWardsGeoJson] = useState<GeoJSON.FeatureCollection>(OFFICIAL_NAVSARI_WARDS_GEOJSON);
-  const [address, setAddress] = useState<string>('Near Dudhiya Talao, Ward 3, Navsari');
+  const [address, setAddress] = useState<string>('Detecting Navsari street & area...');
+  const [isGeocodingAddress, setIsGeocodingAddress] = useState<boolean>(false);
   const [landmark, setLandmark] = useState<string>('');
   const [isGpsLoading, setIsGpsLoading] = useState<boolean>(true);
   const [gpsError, setGpsError] = useState<string | null>(null);
@@ -433,13 +481,16 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   };
 
   const handleWardChange = (wardNum: number) => {
+    hasUserPickedLocationRef.current = true;
     setSelectedWardNumber(wardNum);
     setIsManualWardSelected(true);
     // Center Navsari map into the selected ward so complaints always store authentic Navsari ward coordinates
     const targetWard = NAVSARI_WARDS_LIST.find(w => w.number === wardNum);
     if (targetWard) {
+      mapCenterRef.current = targetWard.center;
       setMapCenter(targetWard.center);
-      reverseGeocode(targetWard.center[0], targetWard.center[1]);
+      setProgrammaticMoveTick(t => t + 1);
+      reverseGeocode(targetWard.center[0], targetWard.center[1], wardNum);
     }
   };
 
@@ -471,52 +522,138 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   const [imageVisualFeatures, setImageVisualFeatures] = useState<ExtractedVisualFeatures | null>(null);
   const [photoRejectedAlert, setPhotoRejectedAlert] = useState<string | null>(null);
 
-  // Reverse geocoding helper to convert coordinates to clean street address
-  const reverseGeocode = async (lat: number, lng: number) => {
+  // Reverse geocoding helper to extract detailed street, society/colony, landmark & area address
+  const reverseGeocode = async (lat: number, lng: number, wardHint?: number) => {
+    const seq = ++reverseGeocodeSeqRef.current;
+    setIsGeocodingAddress(true);
+
+    const wardObj = NAVSARI_WARDS_LIST.find(w => w.number === (wardHint ?? detectWardFromCoordinates(lat, lng)));
+    const wardAreaFallback = wardObj
+      ? `${wardObj.name.replace(/^Ward \d+\s*-\s*/i, '')}, Ward ${wardObj.number}, Navsari`
+      : 'Navsari Municipal Area, Navsari';
+
+    const dedupeJoin = (parts: (string | undefined | null)[]) => {
+      const seen = new Set<string>();
+      const out: string[] = [];
+      for (const raw of parts) {
+        const clean = String(raw || '').trim();
+        if (!clean) continue;
+        const lower = clean.toLowerCase();
+        if (lower === 'gujarat' || lower === 'india' || /^\d{6}$/.test(lower)) continue;
+        if (!seen.has(lower)) {
+          seen.add(lower);
+          out.push(clean);
+        }
+      }
+      return out.join(', ');
+    };
+
     try {
       const response = await fetch(
-        `https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`,
-        { headers: { 'User-Agent': 'MyCleanNavsari-App/1.0' } }
+        `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}&zoom=18&addressdetails=1`
       );
+      if (seq !== reverseGeocodeSeqRef.current) return;
       if (response.ok) {
         const data = await response.json();
-        const road = data.address?.road || data.address?.pedestrian || data.address?.suburb || '';
-        const neighbourhood = data.address?.neighbourhood || data.address?.residential || '';
-        const city = data.address?.city || data.address?.town || data.address?.state_district || 'Navsari';
-        const formatted = [road, neighbourhood, city].filter(Boolean).join(', ');
-        if (formatted) {
+        const a = data.address || {};
+        const poi =
+          a.amenity ||
+          a.building ||
+          a.shop ||
+          a.office ||
+          a.leisure ||
+          a.tourism ||
+          a.historic ||
+          a.commercial ||
+          (data.name && data.name !== a.road && data.name !== a.city ? data.name : '');
+        const road = [a.house_number, a.road || a.pedestrian || a.footway || a.path].filter(Boolean).join(' ');
+        const society = a.residential || a.neighbourhood || a.quarter || a.hamlet || a.city_block || '';
+        const area = a.suburb || a.town || a.village || a.city_district || '';
+        const city = a.city || a.town || a.state_district || 'Navsari';
+
+        let formatted = dedupeJoin([poi, road, society, area, city]);
+        if (!formatted || formatted.toLowerCase() === 'navsari') {
+          const rawDisplayParts = String(data.display_name || '')
+            .split(',')
+            .map((s: string) => s.trim())
+            .filter(Boolean)
+            .slice(0, 4);
+          formatted = dedupeJoin(rawDisplayParts);
+        }
+
+        if (formatted && seq === reverseGeocodeSeqRef.current) {
           setAddress(formatted);
+          setIsGeocodingAddress(false);
           return;
         }
       }
     } catch {
-      // Fallback
+      // Try secondary geocoder
     }
 
-    setAddress('Near Station Road, Navsari Civic Area');
+    try {
+      const res2 = await fetch(
+        `https://api.bigdatacloud.net/data/reverse-geocode-client?latitude=${lat}&longitude=${lng}&localityLanguage=en`
+      );
+      if (seq !== reverseGeocodeSeqRef.current) return;
+      if (res2.ok) {
+        const d2 = await res2.json();
+        const informative = Array.isArray(d2.localityInfo?.informative)
+          ? d2.localityInfo.informative
+              .map((i: any) => i.name)
+              .filter((n: string) => n && !/india|gujarat|navsari district/i.test(n))
+              .slice(0, 2)
+          : [];
+        const formatted2 = dedupeJoin([d2.locality, ...informative, d2.city || 'Navsari']);
+        if (formatted2 && seq === reverseGeocodeSeqRef.current) {
+          setAddress(formatted2);
+          setIsGeocodingAddress(false);
+          return;
+        }
+      }
+    } catch {
+      // Fallback below
+    }
+
+    if (seq === reverseGeocodeSeqRef.current) {
+      setAddress(wardAreaFallback);
+      setIsGeocodingAddress(false);
+    }
   };
 
-  const applyLocation = (lat: number, lng: number, isRealFix = true) => {
+  const applyLocation = (lat: number, lng: number, isRealFix = true, explicitByUser = false) => {
+    // Never overwrite a location/ward the citizen already picked on the map or dropdown via background GPS updates
+    if (!explicitByUser && hasUserPickedLocationRef.current) {
+      return;
+    }
+
     // Keep map anchored inside Navsari bounds even if citizen's live GPS is in another city (e.g. Ahmedabad)
     if (!isInsideNavsariCity(lat, lng)) {
       setIsOutsideNavsariGps(true);
-      const navFallback = isInsideNavsariCity(mapCenter[0], mapCenter[1]) ? mapCenter : MAP_CONFIG.center;
+      const currentPin = mapCenterRef.current;
+      const navFallback = isInsideNavsariCity(currentPin[0], currentPin[1]) ? currentPin : MAP_CONFIG.center;
+      mapCenterRef.current = navFallback;
       setMapCenter(navFallback);
+      if (explicitByUser) {
+        setProgrammaticMoveTick(t => t + 1);
+      }
       const detected = detectWardFromCoordinates(navFallback[0], navFallback[1]);
       setSelectedWardNumber(detected);
       setIsManualWardSelected(false);
-      reverseGeocode(navFallback[0], navFallback[1]);
+      reverseGeocode(navFallback[0], navFallback[1], detected);
       setIsGpsLoading(false);
       setGpsError(null);
       return;
     }
 
     setIsOutsideNavsariGps(false);
+    mapCenterRef.current = [lat, lng];
     setMapCenter([lat, lng]);
+    setProgrammaticMoveTick(t => t + 1);
     const detected = detectWardFromCoordinates(lat, lng);
     setSelectedWardNumber(detected);
     setIsManualWardSelected(false);
-    reverseGeocode(lat, lng);
+    reverseGeocode(lat, lng, detected);
     setIsGpsLoading(false);
     setGpsError(null);
     try {
@@ -599,13 +736,13 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     // Step 1: Try high accuracy GPS (mobile phone with GPS hardware)
     navigator.geolocation.getCurrentPosition(
       pos => {
-        applyLocation(Number(pos.coords.latitude.toFixed(6)), Number(pos.coords.longitude.toFixed(6)), true);
+        applyLocation(Number(pos.coords.latitude.toFixed(6)), Number(pos.coords.longitude.toFixed(6)), true, forceRefresh);
       },
       _errHigh => {
         // Step 2: Fallback to standard accuracy (network/Wi-Fi on laptop or desktop)
         navigator.geolocation.getCurrentPosition(
           posLow => {
-            applyLocation(Number(posLow.coords.latitude.toFixed(6)), Number(posLow.coords.longitude.toFixed(6)), true);
+            applyLocation(Number(posLow.coords.latitude.toFixed(6)), Number(posLow.coords.longitude.toFixed(6)), true, forceRefresh);
           },
           _errFinal => {
             // Step 3: IP Geolocation fallback before falling back to default
@@ -622,8 +759,9 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     fetchCurrentLocation();
 
     const handleLocationUpdate = (e: any) => {
+      if (hasUserPickedLocationRef.current) return;
       if (e.detail?.lat && e.detail?.lng) {
-        applyLocation(e.detail.lat, e.detail.lng, true);
+        applyLocation(e.detail.lat, e.detail.lng, true, false);
       }
     };
     window.addEventListener('swachhsetu-location-update', handleLocationUpdate);
@@ -632,24 +770,16 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     };
   }, []);
 
-  // Handle map movement / click: keep pin inside Navsari and ALWAYS auto-select corresponding Ward in dropdown
+  // Handle map movement / click: persist chosen Navsari pin and ALWAYS auto-select matching Ward in dropdown
   const handleMapLocationChanged = (lat: number, lng: number) => {
+    hasUserPickedLocationRef.current = true;
     const [clampedLat, clampedLng] = clampToNavsariBounds(lat, lng);
+    mapCenterRef.current = [clampedLat, clampedLng];
     setMapCenter([clampedLat, clampedLng]);
     const detected = detectWardFromCoordinates(clampedLat, clampedLng);
     setSelectedWardNumber(detected);
     setIsManualWardSelected(false);
-    reverseGeocode(clampedLat, clampedLng);
-
-    // Also sync with backend ward boundary lookup if custom wards exist
-    api.validateLocation(clampedLat, clampedLng)
-      .then((res: any) => {
-        const serverWardNum = Number(res?.data?.ward_number || 0);
-        if (serverWardNum > 0) {
-          setSelectedWardNumber(serverWardNum);
-        }
-      })
-      .catch(() => {});
+    reverseGeocode(clampedLat, clampedLng, detected);
   };
 
   // Live Description Input Handler with Instant Abuse Detection
@@ -1868,7 +1998,16 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                 </div>
                 <button
                   type="button"
-                  onClick={() => handleMapLocationChanged(MAP_CONFIG.center[0], MAP_CONFIG.center[1])}
+                  onClick={() => {
+                    hasUserPickedLocationRef.current = false;
+                    mapCenterRef.current = MAP_CONFIG.center;
+                    setMapCenter(MAP_CONFIG.center);
+                    setProgrammaticMoveTick(t => t + 1);
+                    const detected = detectWardFromCoordinates(MAP_CONFIG.center[0], MAP_CONFIG.center[1]);
+                    setSelectedWardNumber(detected);
+                    setIsManualWardSelected(false);
+                    reverseGeocode(MAP_CONFIG.center[0], MAP_CONFIG.center[1], detected);
+                  }}
                   className="px-2.5 py-1 rounded-xl bg-white border border-teal-300 text-[11px] font-black text-[#095c54] hover:bg-teal-100 shrink-0"
                 >
                   Center Navsari
@@ -1893,22 +2032,27 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
               </div>
             )}
 
-            {/* Interactive Navsari Map with Center Target Pin & Ward Polygons */}
-            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-64 sm:h-72 bg-slate-100">
+            {/* Interactive Navsari Map with Center Target Pin, Zoom In/Out & Ward Polygons */}
+            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-68 sm:h-76 bg-slate-100">
               <MapContainer
                 center={mapCenter}
-                zoom={15}
-                minZoom={12}
+                zoom={13}
+                minZoom={10}
                 maxZoom={19}
                 maxBounds={[
-                  [20.84, 72.83],
-                  [21.03, 73.04]
+                  [20.82, 72.80],
+                  [21.05, 73.06]
                 ]}
                 scrollWheelZoom={true}
                 style={{ height: '100%', width: '100%', zIndex: 10 }}
               >
-                <MapCenterController center={mapCenter} />
+                <MapCenterController center={mapCenter} moveTick={programmaticMoveTick} />
                 <MapMoveListener onLocationChanged={handleMapLocationChanged} />
+                <MapZoomControls
+                  onResetCityView={() => {
+                    hasUserPickedLocationRef.current = true;
+                  }}
+                />
 
                 {/* Clean CartoDB / OSM Tiles */}
                 <TileLayer
@@ -1977,23 +2121,31 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
 
               {/* Floating Instructions */}
               <div className="absolute top-2.5 left-2.5 z-[20] bg-black/60 backdrop-blur-sm text-white px-3 py-1 rounded-xl text-[10px] font-semibold pointer-events-none">
-                Pin set at map center
+                Pin set at map center · Zoom freely
               </div>
             </div>
 
-            {/* Readable Address Card (NO raw coordinates shown to user) */}
+            {/* Readable Full Address Card (Location / Society / Street / Area) */}
             <div className="p-3.5 rounded-2xl bg-[#f8faf9] border border-[#e2e8f0] space-y-2">
               <div className="flex items-start gap-2">
                 <MapPin className="w-4 h-4 text-[#095c54] shrink-0 mt-0.5" />
                 <div className="flex-1">
-                  <span className="text-[10px] font-extrabold uppercase text-[#64748b] block">
-                    Detected Street / Area
-                  </span>
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-extrabold uppercase text-[#64748b] block">
+                      Detected Street / Society / Area Address
+                    </span>
+                    {isGeocodingAddress && (
+                      <span className="text-[10px] font-bold text-[#095c54] flex items-center gap-1">
+                        <RefreshCw className="w-3 h-3 animate-spin" />
+                        Resolving address...
+                      </span>
+                    )}
+                  </div>
                   <input
                     type="text"
                     value={address}
                     onChange={e => setAddress(e.target.value)}
-                    placeholder="Enter street or area name"
+                    placeholder="Enter street, society, or area name"
                     className="w-full text-xs font-bold text-[#0f2925] bg-transparent outline-none mt-0.5"
                   />
                 </div>
