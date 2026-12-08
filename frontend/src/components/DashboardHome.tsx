@@ -1,25 +1,21 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
-  Sparkles,
   Camera,
   FileText,
-  MapPin,
-  Calendar,
-  Trophy,
-  ArrowRight,
   TrendingUp,
   Clock,
   CheckCircle2,
-  AlertCircle,
-  Flame,
+  AlertTriangle,
   Award,
   ChevronRight,
-  Plus,
-  Map as MapIcon,
-  Users
+  Users,
+  Bell,
+  ShieldCheck
 } from 'lucide-react';
 import { Profile } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
+import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 
 interface DashboardHomeProps {
   user: Profile | null;
@@ -38,8 +34,31 @@ export  const DashboardHome: React.FC<DashboardHomeProps> = ({
 }) => {
   const t = translations[lang];
   const stats = dashboardData?.stats || { total_submitted: 0, pending: 0, in_progress: 0, resolved: 0 };
-  const nearbyIssues = dashboardData?.nearby_issues || [];
-  const wardScores = dashboardData?.ward_scores || [];
+  const [recentNotifications, setRecentNotifications] = useState<any[]>(
+    Array.isArray(dashboardData?.notifications) ? dashboardData.notifications : []
+  );
+
+  const loadRecentNotifications = async () => {
+    try {
+      const res = await api.getNotifications();
+      if (Array.isArray(res?.data)) {
+        setRecentNotifications(res.data.slice(0, 5));
+      }
+    } catch {
+      // Keep existing notifications fallback
+    }
+  };
+
+  useEffect(() => {
+    if (Array.isArray(dashboardData?.notifications) && dashboardData.notifications.length > 0) {
+      setRecentNotifications(dashboardData.notifications.slice(0, 5));
+    }
+    loadRecentNotifications();
+  }, [dashboardData?.notifications]);
+
+  useRealtimeRefresh(['notifications', 'complaints', 'assignments', 'drives'], () => {
+    loadRecentNotifications();
+  });
 
   const currentDateFormatted = new Date().toLocaleDateString(
     lang === 'gu' ? 'gu-IN' : lang === 'hi' ? 'hi-IN' : 'en-IN',
@@ -214,115 +233,111 @@ export  const DashboardHome: React.FC<DashboardHomeProps> = ({
       </div>
 
       {/* ======================================================== */}
-      {/* 4. RECENT REPORTS & WARD SCORES (TWO COLUMNS)            */}
+      {/* 4. RECENT NOTIFICATIONS                                  */}
       {/* ======================================================== */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-        {/* Recent Cleanliness Reports */}
-        <div className="lg:col-span-2 bg-white p-4 sm:p-5 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-extrabold text-sm text-[#095c54]">
-                {t.nearby_issues_title}
+      <div className="bg-white p-4 sm:p-5 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-4">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="w-9 h-9 rounded-2xl bg-[#e6f4f1] text-[#095c54] flex items-center justify-center shrink-0">
+              <Bell className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h3 className="font-extrabold text-sm text-[#095c54] truncate">
+                {lang === 'gu'
+                  ? 'તાજેતરની સૂચનાઓ'
+                  : lang === 'hi'
+                  ? 'हाल की सूचनाएं'
+                  : 'Recent Notifications'}
               </h3>
-              <p className="text-[11px] text-[#64748b]">
-                {t.civic_monitoring}
+              <p className="text-[11px] text-[#64748b] truncate">
+                {lang === 'gu'
+                  ? 'તમારી ફરિયાદો અને નગરપાલિકા અપડેટ્સ'
+                  : lang === 'hi'
+                  ? 'आपकी शिकायतों और नगर निगम के लाइव अपडेट'
+                  : 'Live updates on your complaints & NMC civic alerts'}
               </p>
             </div>
-            <button
-              onClick={() => onNavigateTab('complaints')}
-              className="text-xs font-extrabold text-[#095c54] hover:underline"
-            >
-              {t.view_details} →
-            </button>
           </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('notifications')}
+            className="text-xs font-extrabold text-[#095c54] hover:underline shrink-0"
+          >
+            {t.nav_notifications} →
+          </button>
+        </div>
 
+        {recentNotifications.length === 0 ? (
+          <div className="p-6 rounded-2xl bg-[#f8faf9] border border-[#e2e8f0] text-center space-y-1.5">
+            <Bell className="w-6 h-6 text-slate-300 mx-auto" />
+            <p className="text-xs font-bold text-slate-500">
+              {lang === 'gu'
+                ? 'હાલમાં કોઈ નવી સૂચના નથી.'
+                : lang === 'hi'
+                ? 'अभी कोई नई सूचना नहीं है।'
+                : 'No recent notifications yet.'}
+            </p>
+          </div>
+        ) : (
           <div className="space-y-2.5">
-            {nearbyIssues.slice(0, 3).map((issue: any) => (
-              <div
-                key={issue.id}
-                className="p-3.5 rounded-2xl bg-[#f8faf9] border border-[#e2e8f0] hover:border-[#b8e0d7] transition flex items-center justify-between gap-3"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-10 h-10 rounded-xl bg-slate-200 overflow-hidden shrink-0">
-                    <img
-                      src={issue.image_url || 'https://images.unsplash.com/photo-1605600659908-0ef719419d41?auto=format&fit=crop&w=400&q=80'}
-                      alt="report"
-                      className="w-full h-full object-cover"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-extrabold text-[#0f2925] truncate">
-                      {issue.category_name}
+            {recentNotifications.slice(0, 5).map((notif: any) => {
+              const type = String(notif.notification_type || '').toLowerCase();
+              const Icon =
+                type === 'civic_alert'
+                  ? AlertTriangle
+                  : type === 'reward_earned'
+                  ? Award
+                  : type === 'complaint_status'
+                  ? ShieldCheck
+                  : Bell;
+              const iconTone =
+                type === 'civic_alert'
+                  ? 'bg-amber-50 text-amber-700 border-amber-200'
+                  : type === 'reward_earned'
+                  ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                  : 'bg-[#e6f4f1] text-[#095c54] border-[#b8e0d7]';
+
+              return (
+                <button
+                  key={notif.id}
+                  type="button"
+                  onClick={() => onNavigateTab('notifications')}
+                  className={`w-full text-left p-3.5 rounded-2xl border transition flex items-start justify-between gap-3 ${
+                    notif.is_read
+                      ? 'bg-[#f8faf9] border-[#e2e8f0] hover:border-[#b8e0d7]'
+                      : 'bg-emerald-50/40 border-emerald-200 hover:border-[#095c54]'
+                  }`}
+                >
+                  <div className="flex items-start gap-3 min-w-0">
+                    <div className={`w-9 h-9 rounded-xl border flex items-center justify-center shrink-0 ${iconTone}`}>
+                      <Icon className="w-4 h-4" />
                     </div>
-                    <div className="text-[11px] text-[#64748b] truncate flex items-center gap-1">
-                      <MapPin className="w-3 h-3 text-[#095c54] shrink-0" />
-                      <span className="truncate">{issue.address}</span>
+                    <div className="min-w-0 space-y-0.5">
+                      <div className="flex items-center gap-1.5">
+                        {!notif.is_read && <span className="w-2 h-2 rounded-full bg-[#095c54] shrink-0" />}
+                        <span className="text-xs font-extrabold text-[#0f2925] truncate">
+                          {notif.title}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#64748b] line-clamp-2 leading-snug">
+                        {notif.message}
+                      </p>
                     </div>
                   </div>
-                </div>
 
-                <div className="text-right shrink-0">
-                  <span className={`text-[10px] font-black px-2 py-0.5 rounded-full capitalize ${
-                    issue.status === 'resolved'
-                      ? 'bg-[#ecfdf5] text-[#047857]'
-                      : issue.status === 'in_progress'
-                      ? 'bg-[#f0f9ff] text-[#0284c7]'
-                      : 'bg-[#fef3c7] text-[#b45309]'
-                  }`}>
-                    ● {issue.status === 'resolved' ? t.tab_resolved : issue.status === 'in_progress' ? t.tab_in_progress : t.tab_submitted}
+                  <span className="text-[10px] font-mono text-slate-400 shrink-0 mt-0.5">
+                    {notif.created_at
+                      ? new Date(notif.created_at).toLocaleDateString('en-IN', {
+                          day: '2-digit',
+                          month: 'short'
+                        })
+                      : ''}
                   </span>
-                </div>
-              </div>
-            ))}
+                </button>
+              );
+            })}
           </div>
-        </div>
-
-        {/* Ward Cleanliness Index Leaderboard */}
-        <div className="bg-white p-4 sm:p-5 rounded-3xl border border-[#e2e8f0] shadow-xs space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-extrabold text-sm text-[#095c54]">
-                {t.ward_scores_title}
-              </h3>
-              <p className="text-[11px] text-[#64748b]">
-                {t.app_subtitle}
-              </p>
-            </div>
-            <span className="p-1.5 rounded-xl bg-[#ecfdf5] text-[#10b981]">
-              <Award className="w-4 h-4" />
-            </span>
-          </div>
-
-          <div className="space-y-3">
-            {wardScores.slice(0, 4).map((w: any, idx: number) => (
-              <div key={w.ward_number} className="space-y-1">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-[#0f2925]">
-                    #{idx + 1} Ward {w.ward_number}: {w.ward_name.split(' - ')[0]}
-                  </span>
-                  <span className="font-black text-[#10b981]">
-                    {w.score}/10
-                  </span>
-                </div>
-                <div className="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden">
-                  <div
-                    className="bg-[#10b981] h-full rounded-full"
-                    style={{ width: `${(w.score / 10) * 100}%` }}
-                  />
-                </div>
-              </div>
-            ))}
-          </div>
-
-          <div className="pt-2 text-center">
-            <button
-              onClick={() => onNavigateTab('drives')}
-              className="text-xs font-extrabold text-[#095c54] hover:underline"
-            >
-              {t.action_drives_title} →
-            </button>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

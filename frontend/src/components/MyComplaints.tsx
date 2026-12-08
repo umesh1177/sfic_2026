@@ -109,21 +109,21 @@ export const MyComplaints: React.FC<MyComplaintsProps> = ({ onOpenReport, lang, 
 
   const handleReopen = async (complaintId: string) => {
     if (!reopenReason.trim()) {
-      alert('Please state a specific reason for reopening this complaint.');
+      alert('Please explain why you are not satisfied with the current solution.');
       return;
     }
     try {
-      const res = await api.reopenComplaint(complaintId, reopenReason.trim());
+      const res = await api.requestComplaintReopen(complaintId, reopenReason.trim());
       if (res.data) {
         setSelectedComplaint(res.data);
         setComplaints(prev => prev.map(c => c.id === complaintId ? { ...c, ...res.data } : c));
       }
       setIsReopening(false);
       setReopenReason('');
-      setActionSuccess('Issue reopened and escalated to the senior ward officer for re-inspection.');
+      setActionSuccess('Reopen request sent to your Ward Officer with a red flag for review.');
       await fetchComplaints();
     } catch (err: any) {
-      setActionError(err.message || 'Failed to reopen complaint');
+      setActionError(err.message || 'Failed to submit reopen request');
     }
   };
 
@@ -616,17 +616,43 @@ export const MyComplaints: React.FC<MyComplaintsProps> = ({ onOpenReport, lang, 
           </div>
         )}
 
-        {/* Actions Bar (Reopen or Delete) */}
+        {/* Pending Citizen Reopen Request Status Banner */}
+        {selectedComplaint.reopen_request?.status === 'pending' && (
+          <div className="p-4 sm:p-5 rounded-3xl bg-rose-50 border-2 border-rose-200 shadow-xs space-y-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
+              <span className="text-xs font-black text-rose-800 uppercase tracking-wider flex items-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-rose-600" />
+                <span>Reopen Request Sent · Red Flagged for Ward Officer</span>
+              </span>
+              <span className="px-2.5 py-0.5 rounded-full text-[10px] font-black bg-rose-600 text-white">
+                Pending Officer Review
+              </span>
+            </div>
+            <p className="text-xs text-rose-950 font-semibold leading-relaxed bg-white/80 p-3 rounded-2xl border border-rose-200">
+              "{selectedComplaint.reopen_request.reason}"
+            </p>
+            <span className="text-[10px] text-rose-700 font-bold block">
+              Requested on {new Date(selectedComplaint.reopen_request.requested_at).toLocaleString()}
+            </span>
+          </div>
+        )}
+
+        {/* Actions Bar (Request Reopen or Delete) */}
         <div className="bg-white p-4 sm:p-5 rounded-3xl border border-slate-200/80 shadow-xs flex flex-wrap items-center justify-between gap-3">
           <div className="flex items-center gap-2">
             {(isResolved || selectedComplaint.status === 'rejected') && (
               <button
                 type="button"
+                disabled={selectedComplaint.reopen_request?.status === 'pending'}
                 onClick={() => setIsReopening(true)}
-                className="px-4 py-2.5 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-black flex items-center gap-1.5 transition"
+                className="px-4 py-2.5 rounded-2xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-xs font-black flex items-center gap-1.5 transition disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <RotateCcw className="w-4 h-4 text-amber-600" />
-                <span>Reopen This Complaint</span>
+                <span>
+                  {selectedComplaint.reopen_request?.status === 'pending'
+                    ? 'Reopen Requested (Pending)'
+                    : 'Request Reopen'}
+                </span>
               </button>
             )}
           </div>
@@ -642,26 +668,28 @@ export const MyComplaints: React.FC<MyComplaintsProps> = ({ onOpenReport, lang, 
           </button>
         </div>
 
-        {/* Reopen Modal Sheet */}
+        {/* Request Reopen Modal Sheet */}
         {isReopening && (
           <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-fadeInBackdrop">
             <div className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4">
               <div className="flex items-center gap-2 text-[#0f2925] border-b border-slate-100 pb-3">
-                <RotateCcw className="w-5 h-5 text-amber-600" />
-                <h3 className="text-base font-black">Reopen Complaint #{selectedComplaint.complaint_number}</h3>
+                <RotateCcw className="w-5 h-5 text-rose-600" />
+                <h3 className="text-base font-black">Request Reopen · #{selectedComplaint.complaint_number}</h3>
               </div>
 
               <p className="text-xs text-slate-600 leading-relaxed">
-                If the cleanliness issue has recurred or the resolution was unsatisfactory, explain the situation below. This will escalate directly to the Senior Ward Officer.
+                Not satisfied with the completed solution? Describe what still needs fixing below. Your Ward Officer will see a red-flag alert with this description and can reopen the complaint.
               </p>
 
               <div className="space-y-1">
-                <label className="text-xs font-bold text-slate-700">Reason for Reopening *</label>
+                <label className="text-xs font-bold text-slate-700">
+                  Why are you not satisfied with the current solution? *
+                </label>
                 <textarea
                   rows={3}
                   value={reopenReason}
                   onChange={e => setReopenReason(e.target.value)}
-                  placeholder="e.g. Garbage was cleared from the road, but the corner drain is still choked with plastic bags..."
+                  placeholder="e.g. Garbage was cleared from the main road, but waste behind the bin and choked drain still remain..."
                   className="w-full p-3 rounded-xl border border-slate-200 text-xs text-slate-900 outline-none focus:border-[#095c54]"
                 />
               </div>
@@ -678,9 +706,9 @@ export const MyComplaints: React.FC<MyComplaintsProps> = ({ onOpenReport, lang, 
                   type="button"
                   disabled={!reopenReason.trim()}
                   onClick={() => handleReopen(selectedComplaint.id)}
-                  className="px-5 py-2.5 rounded-xl text-xs font-black text-white bg-amber-600 hover:bg-amber-700 transition disabled:opacity-50"
+                  className="px-5 py-2.5 rounded-xl text-xs font-black text-white bg-rose-600 hover:bg-rose-700 transition disabled:opacity-50"
                 >
-                  Confirm & Reopen
+                  Submit Reopen Request
                 </button>
               </div>
             </div>

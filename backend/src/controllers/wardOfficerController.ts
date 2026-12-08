@@ -431,6 +431,62 @@ export class WardOfficerController {
       const awaitingVerification = wardComplaints.filter(c => c.status === 'awaiting_verification').length;
       const resolved = wardComplaints.filter(c => c.status === 'resolved' || c.status === 'closed').length;
       const reopened = wardComplaints.filter(c => c.status === 'reopened').length;
+
+      // Dynamic Reopen Metrics (active reopened + historically reopened complaints)
+      const totalEverReopened = wardComplaints.filter(c => {
+        const attempts = wardData.workAttempts.get(c.id) || [];
+        return c.status === 'reopened' || Number((c as any).reopen_count || 0) > 0 || attempts.length > 1;
+      }).length;
+      const totalReopenEvents = wardComplaints.reduce((sum, c) => {
+        const attempts = wardData.workAttempts.get(c.id) || [];
+        const cnt = Math.max(
+          Number((c as any).reopen_count || 0),
+          attempts.length > 1 ? attempts.length - 1 : 0,
+          c.status === 'reopened' ? 1 : 0
+        );
+        return sum + cnt;
+      }, 0);
+      const reopenDenom = Math.max(1, resolved + reopened);
+      const reopenRatePct = total > 0 ? Number(Math.min(100, (totalEverReopened / reopenDenom) * 100).toFixed(1)) : 0;
+
+      // Pending Citizen Reopen Requests (shown with Red Flag on Ward Officer Dashboard)
+      const reopenRequests = wardComplaints
+        .filter(c => (c as any).reopen_request?.status === 'pending')
+        .sort(
+          (a, b) =>
+            new Date((b as any).reopen_request?.requested_at || b.updated_at || 0).getTime() -
+            new Date((a as any).reopen_request?.requested_at || a.updated_at || 0).getTime()
+        )
+        .map(c => ({
+          id: c.id,
+          complaint_number: c.complaint_number,
+          category_name: c.category_name,
+          description: c.description,
+          reopen_reason: (c as any).reopen_request?.reason || 'Citizen reported unresolved issue.',
+          requested_at: (c as any).reopen_request?.requested_at || c.updated_at || c.submitted_at,
+          address: c.location?.address || `Ward ${c.location?.ward_number || wardNum}, Navsari`,
+          landmark: c.location?.landmark || '',
+          ward_number: c.location?.ward_number || wardNum,
+          priority: c.priority || 'high',
+          status: c.status,
+          image_url: c.image_url,
+          resolved_image_url: c.resolved_image_url || null,
+          submitted_at: c.submitted_at,
+          resolved_at: c.resolved_at || null,
+          reopen_count: Number((c as any).reopen_count || 0)
+        }));
+
+      // Dynamic recurring location clusters count
+      const locClusterBuckets: { lat: number; lng: number; count: number }[] = [];
+      for (const wc of wardComplaints) {
+        const lat = Number(wc.location?.latitude || 0);
+        const lng = Number(wc.location?.longitude || 0);
+        if (!lat || !lng) continue;
+        const match = locClusterBuckets.find(b => Math.hypot(b.lat - lat, b.lng - lng) < 0.0014);
+        if (match) match.count += 1;
+        else locClusterBuckets.push({ lat, lng, count: 1 });
+      }
+      const repeatedLocationsCount = locClusterBuckets.filter(b => b.count >= 2).length;
       const now = Date.now();
       const overdue = wardComplaints.filter(c => {
         if (['resolved', 'closed', 'rejected'].includes(c.status)) return false;
@@ -471,28 +527,41 @@ export class WardOfficerController {
       const recentActivity = [...wardComplaints]
         .sort((a, b) => new Date(b.updated_at || b.submitted_at || 0).getTime() - new Date(a.updated_at || a.submitted_at || 0).getTime())
         .slice(0, 6)
-        .map((c, idx) => ({
-          id: `act-${c.id}-${idx}`,
-          timestamp: c.updated_at || c.submitted_at || new Date().toISOString(),
-          type: c.status === 'resolved'
-            ? 'completion_report_submitted'
-            : c.status === 'awaiting_verification'
-              ? 'evidence_uploaded'
-              : 'new_complaint',
-          title: c.status === 'resolved'
-            ? `Resolved: ${c.complaint_number}`
-            : c.status === 'awaiting_verification'
-              ? `Evidence Ready: ${c.complaint_number}`
-              : c.status === 'assigned' || c.status === 'in_progress'
-                ? `In Field Progress: ${c.complaint_number}`
-                : `New Complaint: ${c.complaint_number}`,
-          description: `${c.category_name} at ${c.location?.landmark || c.location?.address || wardName}`,
-          actor_name: c.status === 'submitted' ? 'Anonymous Citizen' : officerName,
-          actor_role: c.status === 'submitted' ? 'Citizen' : 'Ward Officer',
-          complaint_id: c.id
-        }));
+        .map((c, idx) => {
+          const hasPendingReopen = (c as any).reopen_request?.status === 'pending';
+          return {
+            id: `act-${c.id}-${idx}`,
+            timestamp: (hasPendingReopen ? (c as any).reopen_request?.requested_at : null) || c.updated_at || c.submitted_at || new Date().toISOString(),
+            type: hasPendingReopen
+              ? 'reopen_requested'
+              : c.status === 'reopened'
+                ? 'complaint_reopened'
+                : c.status === 'resolved'
+                  ? 'completion_report_submitted'
+                  : c.status === 'awaiting_verification'
+                    ? 'evidence_uploaded'
+                    : 'new_complaint',
+            title: hasPendingReopen
+              ? `Red Flag Reopen Request: ${c.complaint_number}`
+              : c.status === 'reopened'
+                ? `Reopened (Active): ${c.complaint_number}`
+                : c.status === 'resolved'
+                  ? `Resolved: ${c.complaint_number}`
+                  : c.status === 'awaiting_verification'
+                    ? `Evidence Ready: ${c.complaint_number}`
+                    : c.status === 'assigned' || c.status === 'in_progress'
+                      ? `In Field Progress: ${c.complaint_number}`
+                      : `New Complaint: ${c.complaint_number}`,
+            description: hasPendingReopen
+              ? (c as any).reopen_request?.reason || `${c.category_name} at ${c.location?.landmark || c.location?.address || wardName}`
+              : `${c.category_name} at ${c.location?.landmark || c.location?.address || wardName}`,
+            actor_name: (c.status === 'submitted' || hasPendingReopen) ? 'Anonymous Citizen' : officerName,
+            actor_role: (c.status === 'submitted' || hasPendingReopen) ? 'Citizen' : 'Ward Officer',
+            complaint_id: c.id
+          };
+        });
 
-      const activeTasksCount = assigned + inProgress + awaitingVerification;
+      const activeTasksCount = assigned + inProgress + awaitingVerification + reopened;
 
       const matchedOfficerRec = (store.wardOfficers || []).find(
         o =>
@@ -526,6 +595,10 @@ export class WardOfficerController {
           resolved_awaiting_verification: awaitingVerification,
           closed_complaints: resolved,
           reopened_complaints: reopened,
+          total_ever_reopened: totalEverReopened,
+          total_reopen_events: totalReopenEvents,
+          reopen_rate_pct: reopenRatePct,
+          pending_reopen_requests: reopenRequests.length,
           overdue_complaints: overdue,
           unassigned_complaints: unassigned,
           active_work_assignments: activeTasksCount,
@@ -538,11 +611,14 @@ export class WardOfficerController {
           week_received: weekReceived,
           month_received: monthReceived,
           resolved_count: resolved,
-          reopened_count: reopened,
+          reopened_count: totalEverReopened,
+          active_reopened_count: reopened,
+          reopen_rate_pct: reopenRatePct,
           avg_resolution_hours: resolved > 0 ? 18.5 : 0,
           overdue_count: overdue,
-          repeated_locations_count: 0
+          repeated_locations_count: repeatedLocationsCount
         },
+        reopen_requests: reopenRequests,
         today_field_operations: {
           active_tasks: activeTasksCount,
           teams_working: wardTeams.length,
@@ -640,7 +716,10 @@ export class WardOfficerController {
       let enriched = complaints.map(c => {
         const attempts = wardData.workAttempts.get(c.id) || [];
         const latestAttempt = attempts[attempts.length - 1];
-        const reopenCount = attempts.length > 1 ? attempts.length - 1 : (c.status === 'reopened' ? 1 : 0);
+        const reopenCount = Math.max(
+          Number((c as any).reopen_count || 0),
+          attempts.length > 1 ? attempts.length - 1 : (c.status === 'reopened' ? 1 : 0)
+        );
 
         // Calculate progress status
         let progressStatus = 'Not Assigned';
@@ -708,13 +787,21 @@ export class WardOfficerController {
           is_overdue: isOverdue,
           work_attempts_count: attempts.length || 1,
           image_url: c.image_url,
-          description: c.description
+          description: c.description,
+          reopen_request: (c as any).reopen_request || null
         };
       });
 
       // Filter: Status
       if (status && status !== 'all') {
-        enriched = enriched.filter(c => c.status.toLowerCase() === status.toLowerCase());
+        const sLower = String(status).toLowerCase();
+        if (sLower === 'active') {
+          enriched = enriched.filter(c => !['resolved', 'verified_complete', 'closed'].includes(String(c.status || '').toLowerCase()));
+        } else if (sLower === 'resolved') {
+          enriched = enriched.filter(c => ['resolved', 'verified_complete', 'closed'].includes(String(c.status || '').toLowerCase()));
+        } else {
+          enriched = enriched.filter(c => String(c.status || '').toLowerCase() === sLower);
+        }
       }
 
       // Filter: Category
@@ -1029,7 +1116,11 @@ export class WardOfficerController {
           max_work_days: maxWorkDays,
           work_days_elapsed: workDaysElapsed,
           is_work_sla_overdue: isWorkSlaOverdue,
-          reopen_count: attempts.length > 1 ? attempts.length - 1 : (complaint.status === 'reopened' ? 1 : 0),
+          reopen_count: Math.max(
+            Number((complaint as any).reopen_count || 0),
+            attempts.length > 1 ? attempts.length - 1 : (complaint.status === 'reopened' ? 1 : 0)
+          ),
+          reopen_request: (complaint as any).reopen_request || null,
           complaint_age_days: Math.max(1, Math.round((Date.now() - submittedDate.getTime()) / (1000 * 60 * 60 * 24))),
           submitted_at: complaint.submitted_at,
           last_updated: complaint.updated_at || complaint.submitted_at,
@@ -1185,10 +1276,41 @@ export class WardOfficerController {
         return;
       }
 
-      const complaint = (store.complaints || []).find(c => c.id === id);
+      let complaint: any = await DbRepository.getComplaintById(id).catch(() => null);
+      if (!complaint) {
+        complaint = (store.complaints || []).find(c => c.id === id || c.complaint_number === id);
+      }
       if (!complaint) {
         res.status(404).json({ success: false, error: 'Complaint not found' });
         return;
+      }
+
+      const nextReopenCount = Math.max(Number(complaint.reopen_count || 0), 0) + 1;
+      complaint.reopen_count = nextReopenCount;
+      if (complaint.reopen_request) {
+        complaint.reopen_request = { ...complaint.reopen_request, status: 'approved', approved_at: new Date().toISOString() };
+      }
+
+      const sIdx = (store.complaints || []).findIndex(c => c.id === complaint.id || c.complaint_number === complaint.complaint_number);
+      if (sIdx !== -1) {
+        store.complaints[sIdx] = { ...store.complaints[sIdx], ...complaint, status: 'reopened' as any, reopen_count: nextReopenCount };
+      } else {
+        store.complaints.unshift({ ...complaint, status: 'reopened' as any, reopen_count: nextReopenCount });
+      }
+
+      if (isDbConnected()) {
+        await pool.query(
+          `UPDATE complaints
+           SET status = 'reopened',
+               reopen_count = $1,
+               reopen_request = CASE
+                 WHEN reopen_request IS NOT NULL THEN reopen_request || '{"status":"approved"}'::jsonb
+                 ELSE NULL
+               END,
+               updated_at = NOW()
+           WHERE id = $2 OR complaint_number = $3`,
+          [nextReopenCount, complaint.id, complaint.complaint_number || '']
+        ).catch(() => {});
       }
 
       let attempts = wardData.workAttempts.get(complaint.id) || [];

@@ -533,6 +533,57 @@ export class ComplaintsController {
   }
 
   /**
+   * POST /api/complaints/:id/request-reopen
+   * Citizen submits a reopen request with dissatisfaction description (Ward Officer reviews & approves reopen)
+   */
+  public static async requestReopen(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      if (!req.user) {
+        res.status(401).json({ success: false, error: 'Unauthorized' });
+        return;
+      }
+
+      const { id } = req.params;
+      const reason = String(req.body?.reason || req.body?.description || '').trim();
+      if (!reason) {
+        res.status(400).json({ success: false, error: 'Please explain why you are not satisfied with the current solution.' });
+        return;
+      }
+
+      const result = await DbRepository.submitReopenRequest(id, reason, req.user.full_name);
+      if (!result) {
+        res.status(404).json({ success: false, error: 'Complaint not found' });
+        return;
+      }
+
+      // Notify assigned Ward Officer(s) for this ward
+      const wardNum = Number(result.complaint.location?.ward_number || 3);
+      const matchingOfficers = (store.wardOfficers || []).filter(
+        o => o.is_active !== false && Array.isArray(o.assigned_wards) && o.assigned_wards.map(Number).includes(wardNum)
+      );
+      for (const off of matchingOfficers) {
+        if (off.user_id) {
+          await DbRepository.createNotification(
+            off.user_id,
+            `Red Flag Reopen Request: ${result.complaint.complaint_number}`,
+            `Citizen requested to reopen ${result.complaint.category_name} (${result.complaint.complaint_number}). Reason: ${reason}`,
+            result.complaint.id,
+            'complaint_status'
+          ).catch(() => {});
+        }
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Reopen request submitted to your Ward Officer for review.',
+        data: result.complaint
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
    * POST /api/complaints/:id/reopen
    */
   public static async reopenComplaint(req: AuthenticatedRequest, res: Response): Promise<void> {

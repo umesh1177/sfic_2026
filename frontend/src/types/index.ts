@@ -171,6 +171,15 @@ export interface Complaint {
   followers_count: number;
   is_following?: boolean;
   allow_anywhere_attendance?: boolean;
+  reopen_count?: number;
+  reopen_request?: {
+    id: string;
+    complaint_id: string;
+    reason: string;
+    citizen_name?: string;
+    requested_at: string;
+    status: 'pending' | 'approved' | 'dismissed';
+  };
 }
 
 export interface CleanlinessDrive {
@@ -899,6 +908,10 @@ export interface WardDashboardSummary {
     resolved_awaiting_verification: number;
     closed_complaints: number;
     reopened_complaints: number;
+    total_ever_reopened?: number;
+    total_reopen_events?: number;
+    reopen_rate_pct?: number;
+    pending_reopen_requests?: number;
     overdue_complaints: number;
     unassigned_complaints: number;
     active_work_assignments: number;
@@ -912,10 +925,31 @@ export interface WardDashboardSummary {
     month_received: number;
     resolved_count: number;
     reopened_count: number;
+    active_reopened_count?: number;
+    reopen_rate_pct?: number;
     avg_resolution_hours: number;
     overdue_count: number;
     repeated_locations_count: number;
   };
+  reopen_requests?: {
+    id: string;
+    complaint_id?: string;
+    complaint_number: string;
+    category_name: string;
+    description: string;
+    reopen_reason: string;
+    requested_at: string;
+    address: string;
+    landmark?: string;
+    ward_number: number;
+    priority: string;
+    status: string;
+    image_url?: string;
+    resolved_image_url?: string | null;
+    submitted_at?: string;
+    resolved_at?: string | null;
+    reopen_count?: number;
+  }[];
   today_field_operations: {
     active_tasks: number;
     teams_working: number;

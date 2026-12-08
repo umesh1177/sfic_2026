@@ -398,6 +398,16 @@ class ApiService {
     );
   }
 
+  async requestComplaintReopen(complaintId: string, reason: string) {
+    return this.request<{ success: boolean; message: string; data: Complaint }>(
+      `/complaints/${complaintId}/request-reopen`,
+      {
+        method: 'POST',
+        body: JSON.stringify({ reason })
+      }
+    );
+  }
+
   async reopenComplaint(complaintId: string, reason: string) {
     return this.request<{ success: boolean; message: string; data: Complaint }>(
       `/complaints/${complaintId}/reopen`,

@@ -70,6 +70,7 @@ apiRouter.get('/complaints/feedback', softAuthenticate, ComplaintsController.get
 apiRouter.get('/complaints/:id', softAuthenticate, ComplaintsController.getComplaintById);
 apiRouter.delete('/complaints/:id', authenticate, ComplaintsController.deleteComplaint);
 apiRouter.post('/complaints/:id/feedback', authenticate, ComplaintsController.submitFeedback);
+apiRouter.post('/complaints/:id/request-reopen', authenticate, ComplaintsController.requestReopen);
 apiRouter.post('/complaints/:id/reopen', authenticate, ComplaintsController.reopenComplaint);
 apiRouter.post('/complaints/:id/follow', softAuthenticate, ComplaintsController.toggleFollow);
 apiRouter.post('/complaints/:id/raise-count', softAuthenticate, ComplaintsController.raiseCount);
