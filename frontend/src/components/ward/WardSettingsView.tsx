@@ -30,9 +30,6 @@ export const WardSettingsView: React.FC = () => {
           <Settings className="w-5 h-5 text-[#095c54]" />
           <span>Ward Officer Preferences & Operational Settings</span>
         </h2>
-        <p className="text-xs text-slate-500 mt-0.5">
-          Municipal Field Rules · Geofence Thresholds · SLA Configuration for Ward 3
-        </p>
       </div>
 
       {savedSuccess && (

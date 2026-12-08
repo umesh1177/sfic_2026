@@ -25,6 +25,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { CommunityRecognitionPost, RecognitionComment } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 import { CertificateCard, DriveCertificateData } from './common/CertificateCard.js';
@@ -96,6 +97,11 @@ export const RewardsRecognition: React.FC<RewardsRecognitionProps> = ({ lang }) 
     fetchPosts();
     fetchCertificates();
   }, []);
+
+  useRealtimeRefresh(['communities', 'certificates', 'drives'], () => {
+    fetchPosts();
+    fetchCertificates();
+  });
 
   // Handle Like / Applaud
   const handleToggleLike = async (postId: string) => {
@@ -247,9 +253,6 @@ export const RewardsRecognition: React.FC<RewardsRecognitionProps> = ({ lang }) 
           <h1 className="text-xl sm:text-2xl font-black text-[#095c54] tracking-tight">
             {t.rewards_title}
           </h1>
-          <p className="text-xs text-slate-500 font-medium mt-1">
-            Official recognition, community cleanliness spotlights, and municipal certificates
-          </p>
         </div>
       </div>
 

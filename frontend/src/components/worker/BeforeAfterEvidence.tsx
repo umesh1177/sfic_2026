@@ -145,9 +145,6 @@ export const BeforeAfterEvidence: React.FC<BeforeAfterEvidenceProps> = ({
             <Camera className="w-5 h-5 text-[#095c54]" />
             <span>Before & After Photographic Evidence</span>
           </h2>
-          <p className="text-xs text-[#64748b] mt-1">
-            Navsari Municipal Corporation · Verifiable Field Audit Trail with GPS Timestamping
-          </p>
         </div>
 
         <div className="flex items-center gap-2">

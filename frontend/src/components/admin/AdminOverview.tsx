@@ -16,6 +16,7 @@ import {
   Eye
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Language, translations } from '../../i18n/translations.js';
 
 interface AdminOverviewProps {
@@ -49,6 +50,10 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ lang, onNavigateTa
   useEffect(() => {
     fetchOverview();
   }, []);
+
+  useRealtimeRefresh(['complaints', 'workers', 'approvals', 'admin', 'drives'], () => {
+    fetchOverview();
+  });
 
   const summary = data?.summary || {
     total_wards: 13,
@@ -258,7 +263,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ lang, onNavigateTa
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-black text-[#0f2925]">City Cleanliness Index</h3>
-              <p className="text-xs text-slate-500 font-semibold">Weighted average score across all 13 NMC Wards</p>
             </div>
             <div className="px-3 py-1 rounded-full bg-emerald-50 text-emerald-700 font-black text-xs border border-emerald-200">
               {Number(summary.avg_cleanliness_score || 100) >= 90
@@ -288,7 +292,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ lang, onNavigateTa
           <div className="flex items-center justify-between mb-4">
             <div>
               <h3 className="text-base font-black text-[#0f2925]">SLA Compliance Rate</h3>
-              <p className="text-xs text-slate-500 font-semibold">Complaints approved & resolved within target deadlines</p>
             </div>
             <div className="px-3 py-1 rounded-full bg-blue-50 text-blue-700 font-black text-xs border border-blue-200">
               Target: 90%
@@ -316,9 +319,6 @@ export const AdminOverview: React.FC<AdminOverviewProps> = ({ lang, onNavigateTa
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-3 sm:mb-4">
           <div className="min-w-0">
             <h3 className="text-sm sm:text-base font-black text-[#0f2925]">Complaint Categories &amp; SLAs</h3>
-            <p className="text-[11px] sm:text-xs text-slate-500 font-semibold hidden sm:block">
-              Configured maximum approval and resolution days for each civic grievance type
-            </p>
           </div>
           <button
             onClick={() => onNavigateTab('categories')}

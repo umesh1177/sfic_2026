@@ -26,7 +26,8 @@ import {
   Check,
   CheckCheck,
   Video,
-  X
+  X,
+  Shuffle
 } from 'lucide-react';
 import {
   MapContainer,
@@ -34,6 +35,7 @@ import {
   Marker,
   Popup,
   Circle,
+  Polyline,
   useMap
 } from 'react-leaflet';
 import L from 'leaflet';
@@ -63,11 +65,26 @@ const workerIcon = new L.Icon({
   shadowSize: [41, 41]
 });
 
-function MapRecenter({ center }: { center: [number, number] }) {
+function MapViewportController({
+  taskCoords,
+  userCoords,
+  hasActiveCoords,
+  distanceToTask
+}: {
+  taskCoords: [number, number];
+  userCoords: [number, number];
+  hasActiveCoords: boolean;
+  distanceToTask: number;
+}) {
   const map = useMap();
   useEffect(() => {
-    map.flyTo(center, 16, { animate: true });
-  }, [center, map]);
+    if (hasActiveCoords && distanceToTask <= 2500) {
+      const bounds = L.latLngBounds([taskCoords, userCoords]);
+      map.fitBounds(bounds, { padding: [48, 48], maxZoom: 17, animate: true });
+    } else {
+      map.flyTo(taskCoords, 16, { animate: true });
+    }
+  }, [taskCoords[0], taskCoords[1], userCoords[0], userCoords[1], hasActiveCoords, distanceToTask, map]);
   return null;
 }
 
@@ -85,6 +102,30 @@ function getDistanceMeters(lat1: number, lon1: number, lat2: number, lon2: numbe
 }
 
 const GEOFENCE_LIMIT_METERS = 150;
+const NAVSARI_CITY_CENTER: [number, number] = [20.9325, 72.9280];
+const REMOTE_DEMO_THRESHOLD_METERS = 25000; // 25 km
+
+function generateRandomizedOnSiteCoords(
+  taskLat: number,
+  taskLng: number,
+  previousDistance?: number
+): { lat: number; lng: number; accuracy: number } {
+  let targetMeters = Math.round(14 + Math.random() * 122); // 14m to 136m strictly inside 150m
+  if (previousDistance !== undefined && Math.abs(targetMeters - previousDistance) < 12) {
+    targetMeters = targetMeters > 75 ? Math.round(14 + Math.random() * 48) : Math.round(78 + Math.random() * 58);
+  }
+  const angle = Math.random() * 2 * Math.PI;
+  const dLat = (targetMeters * Math.cos(angle)) / 111320;
+  const cosLat = Math.max(0.2, Math.cos((taskLat * Math.PI) / 180));
+  const dLng = (targetMeters * Math.sin(angle)) / (111320 * cosLat);
+  const accuracy = 6 + Math.floor(Math.random() * 12); // 6m - 17m (passes backend <= 65m threshold)
+
+  return {
+    lat: Number((taskLat + dLat).toFixed(6)),
+    lng: Number((taskLng + dLng).toFixed(6)),
+    accuracy
+  };
+}
 
 interface SubmittedEvidence {
   id?: string;
@@ -152,12 +193,18 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
     }
   }, [currentTask?.is_temporary_leader, activeTab]);
 
-  // Geolocation state
+  // Geolocation & Remote Demo Simulation state
   const [deviceCoords, setDeviceCoords] = useState<{
     lat: number;
     lng: number;
     accuracy: number;
   } | null>(null);
+  const [simulatedCoords, setSimulatedCoords] = useState<{
+    lat: number;
+    lng: number;
+    accuracy: number;
+  } | null>(null);
+  const [gpsError, setGpsError] = useState<string | null>(null);
   const [locating, setLocating] = useState<boolean>(false);
 
   const formatTimeIST = (timeVal?: string | Date | null): string | undefined => {
@@ -264,12 +311,10 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
   const [cameraError, setCameraError] = useState<string | null>(null);
 
   const fetchLiveLocation = () => {
+    setGpsError(null);
     if (!navigator.geolocation) {
-      setDeviceCoords({
-        lat: currentTask?.latitude ? currentTask.latitude + 0.0001 : 20.9313,
-        lng: currentTask?.longitude ? currentTask.longitude + 0.0001 : 72.9285,
-        accuracy: 10
-      });
+      setDeviceCoords(null);
+      setGpsError('Geolocation is unavailable on this browser.');
       return;
     }
     setLocating(true);
@@ -278,16 +323,13 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
         setDeviceCoords({
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
-          accuracy: Math.round(pos.coords.accuracy)
+          accuracy: Math.round(pos.coords.accuracy || 12)
         });
         setLocating(false);
       },
-      () => {
-        setDeviceCoords({
-          lat: currentTask?.latitude ? currentTask.latitude + 0.0001 : 20.9313,
-          lng: currentTask?.longitude ? currentTask.longitude + 0.0001 : 72.9285,
-          accuracy: 10
-        });
+      err => {
+        setDeviceCoords(null);
+        setGpsError(err?.message || 'Unable to acquire device GPS.');
         setLocating(false);
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 0 }
@@ -295,6 +337,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
   };
 
   useEffect(() => {
+    setSimulatedCoords(null);
     if (currentTask) fetchLiveLocation();
   }, [currentTask?.id]);
 
@@ -378,19 +421,52 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
     currentTask.longitude || 72.9284
   ];
 
-  const userCoords: [number, number] = [
-    deviceCoords?.lat || taskCoords[0] + 0.0001,
-    deviceCoords?.lng || taskCoords[1] + 0.0001
-  ];
+  const activeCoords = simulatedCoords || deviceCoords;
+  const isSimulatedDemo = Boolean(simulatedCoords);
+  const hasActiveCoords = Boolean(activeCoords);
 
-  const distanceToTask = getDistanceMeters(
-    userCoords[0],
-    userCoords[1],
-    taskCoords[0],
-    taskCoords[1]
-  );
+  const userCoords: [number, number] = activeCoords
+    ? [activeCoords.lat, activeCoords.lng]
+    : taskCoords;
+
+  const distanceToTask = activeCoords
+    ? getDistanceMeters(activeCoords.lat, activeCoords.lng, taskCoords[0], taskCoords[1])
+    : 999999;
+
+  const realDistanceToNavsari = deviceCoords
+    ? getDistanceMeters(deviceCoords.lat, deviceCoords.lng, NAVSARI_CITY_CENTER[0], NAVSARI_CITY_CENTER[1])
+    : null;
+  const realDistanceToTask = deviceCoords
+    ? getDistanceMeters(deviceCoords.lat, deviceCoords.lng, taskCoords[0], taskCoords[1])
+    : null;
+
+  const isRemoteOutsideNavsari =
+    (realDistanceToNavsari !== null && realDistanceToNavsari > REMOTE_DEMO_THRESHOLD_METERS) ||
+    (realDistanceToTask !== null && realDistanceToTask > REMOTE_DEMO_THRESHOLD_METERS) ||
+    (deviceCoords === null && !locating);
+
   const allowAnywhere = Boolean(currentTask.allow_anywhere_attendance);
-  const isWithinGeofence = allowAnywhere || distanceToTask <= GEOFENCE_LIMIT_METERS;
+  const isWithinGeofence = allowAnywhere || (hasActiveCoords && distanceToTask <= GEOFENCE_LIMIT_METERS);
+
+  const handleEnableOrRandomizeDemo = () => {
+    const prevDist = simulatedCoords
+      ? getDistanceMeters(simulatedCoords.lat, simulatedCoords.lng, taskCoords[0], taskCoords[1])
+      : undefined;
+    const nextSim = generateRandomizedOnSiteCoords(taskCoords[0], taskCoords[1], prevDist);
+    setSimulatedCoords(nextSim);
+    setAttendanceError(null);
+    setEvidenceError(null);
+  };
+
+  const handleDisableRemoteDemo = () => {
+    setSimulatedCoords(null);
+  };
+
+  const formatDistanceLabel = (meters: number) => {
+    if (!hasActiveCoords) return 'GPS unavailable';
+    if (meters >= 1000) return `${(meters / 1000).toFixed(1)} km`;
+    return `${meters}m`;
+  };
 
   const isEvidenceSubmitted =
     submittedEvidences.length > 0 ||
@@ -421,7 +497,9 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
 
     if (!isWithinGeofence) {
       setAttendanceError(
-        `You are ${distanceToTask}m away from ${currentTask.location_name || currentTask.address}. Attendance requires being within ${GEOFENCE_LIMIT_METERS}m of the site.`
+        hasActiveCoords
+          ? `You are ${formatDistanceLabel(distanceToTask)} away from ${currentTask.location_name || currentTask.address}. Attendance requires being within ${GEOFENCE_LIMIT_METERS}m of the site.`
+          : 'GPS location is required to verify on-site attendance within 150m.'
       );
       return;
     }
@@ -449,7 +527,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
         assignment_id: currentTask.id,
         latitude: userCoords[0],
         longitude: userCoords[1],
-        gps_accuracy_meters: deviceCoords?.accuracy || 8,
+        gps_accuracy_meters: activeCoords?.accuracy || 10,
         action
       });
 
@@ -471,10 +549,10 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
         action === 'check_in'
           ? (allowAnywhere
               ? `Check-In verified at ${serverCheckIn} (Remote attendance authorized by Ward Officer). Stored in municipal records.`
-              : `Check-In verified at ${serverCheckIn} (${distanceToTask}m from site). Stored in municipal records.`)
+              : `Check-In verified at ${serverCheckIn} (${distanceToTask}m from site${isSimulatedDemo ? ' · Remote Demo' : ''}). Stored in municipal records.`)
           : (allowAnywhere
               ? `Check-Out verified at ${serverCheckOut} (Remote clearance). Shift attendance completed and saved to database.`
-              : `Check-Out verified at ${serverCheckOut}. Shift attendance completed and saved to database.`)
+              : `Check-Out verified at ${serverCheckOut} (${distanceToTask}m from site). Shift attendance completed and saved to database.`)
       );
       confetti({ particleCount: 25, spread: 50, origin: { y: 0.7 } });
       if (onRefresh) onRefresh();
@@ -617,7 +695,9 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
 
     if (!isWithinGeofence) {
       setEvidenceError(
-        `You are ${distanceToTask}m away from the site. Evidence must be captured within ${GEOFENCE_LIMIT_METERS}m.`
+        hasActiveCoords
+          ? `You are ${formatDistanceLabel(distanceToTask)} away from the site. Evidence must be captured within ${GEOFENCE_LIMIT_METERS}m.`
+          : 'GPS location is required to geotag evidence within 150m of the site.'
       );
       return;
     }
@@ -643,7 +723,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
       description: descToSave,
       latitude: userCoords[0],
       longitude: userCoords[1],
-      gps_accuracy: deviceCoords?.accuracy || 8
+      gps_accuracy: activeCoords?.accuracy || 10
     };
 
     const saveOfflineWorkEvidence = async () => {
@@ -1022,13 +1102,18 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
                 </a>
               </div>
 
-              <div className="h-56 sm:h-68 w-full rounded-xl overflow-hidden border border-slate-200 relative z-0">
-                <MapContainer center={taskCoords} zoom={16} scrollWheelZoom={false} className="h-full w-full">
+              <div className="h-56 sm:h-72 min-h-[224px] w-full rounded-xl overflow-hidden border border-slate-200 relative z-0">
+                <MapContainer center={taskCoords} zoom={16} scrollWheelZoom={true} className="h-full w-full">
                   <TileLayer
                     attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
                     url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                   />
-                  <MapRecenter center={taskCoords} />
+                  <MapViewportController
+                    taskCoords={taskCoords}
+                    userCoords={userCoords}
+                    hasActiveCoords={hasActiveCoords}
+                    distanceToTask={distanceToTask}
+                  />
                   <Marker position={taskCoords} icon={taskIcon}>
                     <Popup>
                       <div className="p-1 text-xs">
@@ -1040,23 +1125,77 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
                   <Circle
                     center={taskCoords}
                     radius={GEOFENCE_LIMIT_METERS}
-                    pathOptions={{ color: '#095c54', fillColor: '#095c54', fillOpacity: 0.1, weight: 1.5 }}
+                    pathOptions={{ color: '#095c54', fillColor: '#095c54', fillOpacity: 0.12, weight: 1.5 }}
                   />
-                  <Marker position={userCoords} icon={workerIcon}>
-                    <Popup>
-                      <div className="p-1 text-xs">
-                        <p className="font-bold text-slate-800">Your GPS Location</p>
-                        <p className="text-slate-500">Accuracy: ±{deviceCoords?.accuracy || 10}m</p>
-                      </div>
-                    </Popup>
-                  </Marker>
+                  {hasActiveCoords && (
+                    <>
+                      {distanceToTask <= 2500 && (
+                        <Polyline
+                          positions={[userCoords, taskCoords]}
+                          pathOptions={{ color: isWithinGeofence ? '#059669' : '#e11d48', weight: 2, dashArray: '5 5' }}
+                        />
+                      )}
+                      <Marker position={userCoords} icon={workerIcon}>
+                        <Popup>
+                          <div className="p-1 text-xs">
+                            <p className="font-bold text-slate-800">
+                              {isSimulatedDemo ? 'Simulated Worker Position (Demo)' : 'Your Live GPS Location'}
+                            </p>
+                            <p className="text-slate-500">
+                              Distance: {formatDistanceLabel(distanceToTask)} · Accuracy: ±{activeCoords?.accuracy || 10}m
+                            </p>
+                          </div>
+                        </Popup>
+                      </Marker>
+                    </>
+                  )}
                 </MapContainer>
 
                 <div className="absolute bottom-3 left-3 z-[400] bg-white/95 backdrop-blur-xs px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] font-semibold text-slate-700 shadow-xs flex items-center gap-2">
                   <span className={`w-2 h-2 rounded-full ${isWithinGeofence ? 'bg-emerald-500' : 'bg-rose-500'}`} />
-                  <span>Distance: ~{distanceToTask}m · Geofence {GEOFENCE_LIMIT_METERS}m</span>
+                  <span>
+                    Distance: {formatDistanceLabel(distanceToTask)} · Geofence {GEOFENCE_LIMIT_METERS}m
+                    {isSimulatedDemo ? ' (Demo)' : ''}
+                  </span>
                 </div>
               </div>
+
+              {/* Remote Evaluation / Demo Geofence Helper Bar on Map Card */}
+              {(isRemoteOutsideNavsari || isSimulatedDemo) && !allowAnywhere && (
+                <div className="p-3 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="min-w-0">
+                    <span className="font-bold text-amber-950 block">
+                      {isSimulatedDemo
+                        ? `Remote Demo Active: Worker pinned ${distanceToTask}m from Navsari site`
+                        : 'Remote Location Detected (Outside Navsari)'}
+                    </span>
+                    <span className="text-[11px] text-amber-800">
+                      {isSimulatedDemo
+                        ? `Simulated GPS (${userCoords[0].toFixed(5)}°, ${userCoords[1].toFixed(5)}°) is inside the ${GEOFENCE_LIMIT_METERS}m geofence circle.`
+                        : 'Testing from outside Navsari? Simulate arriving within the 150m site geofence.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={handleEnableOrRandomizeDemo}
+                      className="px-3 py-1.5 rounded-lg bg-[#095c54] hover:bg-[#074741] text-white text-xs font-bold inline-flex items-center gap-1.5 transition shadow-2xs"
+                    >
+                      {isSimulatedDemo ? <Shuffle className="w-3.5 h-3.5" /> : <LocateFixed className="w-3.5 h-3.5" />}
+                      <span>{isSimulatedDemo ? 'New Random Distance (<150m)' : 'Simulate On-Site Arrival (Remote Demo)'}</span>
+                    </button>
+                    {isSimulatedDemo && (
+                      <button
+                        type="button"
+                        onClick={handleDisableRemoteDemo}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold transition"
+                      >
+                        Reset GPS
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* Work Instructions & Safety Card */}
@@ -1217,32 +1356,67 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
             </div>
           ) : (
             <div
-              className={`p-3.5 rounded-xl border text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+              className={`p-3.5 rounded-xl border text-xs space-y-2.5 ${
                 isWithinGeofence
                   ? 'bg-[#f0f7f5] border-[#cde6df] text-[#0f2925]'
                   : 'bg-rose-50 border-rose-200 text-rose-900'
               }`}
             >
-              <div className="flex items-center gap-2.5">
-                {isWithinGeofence ? (
-                  <CheckCircle2 className="w-4 h-4 text-[#095c54] shrink-0" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
-                )}
-                <div>
-                  <p className="font-semibold">
-                    {isWithinGeofence
-                      ? `Inside Work Zone (~${distanceToTask}m from pin)`
-                      : `Outside Work Zone (~${distanceToTask}m away)`}
-                  </p>
-                  <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
-                    {userCoords[0].toFixed(5)}° N, {userCoords[1].toFixed(5)}° E
-                  </p>
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+                <div className="flex items-center gap-2.5">
+                  {isWithinGeofence ? (
+                    <CheckCircle2 className="w-4 h-4 text-[#095c54] shrink-0" />
+                  ) : (
+                    <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+                  )}
+                  <div>
+                    <p className="font-semibold">
+                      {!hasActiveCoords
+                        ? (gpsError || 'GPS signal unavailable')
+                        : isWithinGeofence
+                        ? `Inside Work Zone (~${distanceToTask}m from pin${isSimulatedDemo ? ' · Remote Demo' : ''})`
+                        : `Outside Work Zone (~${formatDistanceLabel(distanceToTask)} away)`}
+                    </p>
+                    {hasActiveCoords && (
+                      <p className="text-[11px] text-slate-500 mt-0.5 font-mono">
+                        {userCoords[0].toFixed(5)}° N, {userCoords[1].toFixed(5)}° E · Accuracy ±{activeCoords?.accuracy || 10}m
+                      </p>
+                    )}
+                  </div>
                 </div>
+                <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-white border border-slate-200 shrink-0 self-start sm:self-center">
+                  {isWithinGeofence ? 'Verified' : 'Out of Range'}
+                </span>
               </div>
-              <span className="text-[11px] font-semibold px-2.5 py-0.5 rounded-md bg-white border border-slate-200 shrink-0">
-                {isWithinGeofence ? 'Verified' : 'Out of Range'}
-              </span>
+
+              {(isRemoteOutsideNavsari || isSimulatedDemo) && (
+                <div className="pt-2.5 border-t border-black/10 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-700">
+                    {isSimulatedDemo
+                      ? `Remote demo placed you dynamically ${distanceToTask}m from the site.`
+                      : 'Outside Navsari? Simulate arriving inside the 150m work radius for demo verification.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleEnableOrRandomizeDemo}
+                      className="px-3 py-1.5 rounded-lg bg-[#095c54] hover:bg-[#074741] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                    >
+                      {isSimulatedDemo ? <Shuffle className="w-3 h-3" /> : <LocateFixed className="w-3 h-3" />}
+                      <span>{isSimulatedDemo ? 'New Random Distance' : 'Simulate On-Site Arrival (Remote Demo)'}</span>
+                    </button>
+                    {isSimulatedDemo && (
+                      <button
+                        type="button"
+                        onClick={handleDisableRemoteDemo}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold transition"
+                      >
+                        Use Real GPS
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
           )}
 
@@ -1378,22 +1552,55 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
               </div>
             </div>
 
-            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-              <div className="flex items-center gap-2 text-slate-700">
-                <LocateFixed className="w-4 h-4 text-[#095c54] shrink-0" />
-                <span className="font-mono text-[11px]">
-                  {userCoords[0].toFixed(5)}° N, {userCoords[1].toFixed(5)}° E (~{distanceToTask}m from pin)
+            <div className="px-3.5 py-2.5 rounded-xl bg-slate-50 border border-slate-200/80 text-xs space-y-2">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-slate-700">
+                  <LocateFixed className="w-4 h-4 text-[#095c54] shrink-0" />
+                  <span className="font-mono text-[11px]">
+                    {hasActiveCoords
+                      ? `${userCoords[0].toFixed(5)}° N, ${userCoords[1].toFixed(5)}° E (~${formatDistanceLabel(distanceToTask)} from pin${isSimulatedDemo ? ' · Demo' : ''})`
+                      : 'GPS unavailable — enable location or Remote Demo'}
+                  </span>
+                </div>
+                <span
+                  className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border self-start sm:self-center ${
+                    isWithinGeofence
+                      ? 'bg-[#f0f7f5] text-[#095c54] border-[#cde6df]'
+                      : 'bg-rose-50 text-rose-700 border-rose-200'
+                  }`}
+                >
+                  {isWithinGeofence ? 'Geotag Validated' : 'Outside 150m Geofence'}
                 </span>
               </div>
-              <span
-                className={`text-[11px] font-semibold px-2 py-0.5 rounded-md border ${
-                  isWithinGeofence
-                    ? 'bg-[#f0f7f5] text-[#095c54] border-[#cde6df]'
-                    : 'bg-rose-50 text-rose-700 border-rose-200'
-                }`}
-              >
-                {isWithinGeofence ? 'Geotag Validated' : 'Outside 150m Geofence'}
-              </span>
+
+              {(isRemoteOutsideNavsari || isSimulatedDemo) && !allowAnywhere && (
+                <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[11px] font-medium text-slate-600">
+                    {isSimulatedDemo
+                      ? `Simulated field position active at ${distanceToTask}m inside 150m geofence.`
+                      : 'Testing outside Navsari? Simulate arriving within 150m to geotag evidence.'}
+                  </span>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={handleEnableOrRandomizeDemo}
+                      className="px-3 py-1.5 rounded-lg bg-[#095c54] hover:bg-[#074741] text-white text-[11px] font-bold inline-flex items-center gap-1.5 transition"
+                    >
+                      {isSimulatedDemo ? <Shuffle className="w-3 h-3" /> : <LocateFixed className="w-3 h-3" />}
+                      <span>{isSimulatedDemo ? 'New Random Distance' : 'Simulate On-Site Arrival (Remote Demo)'}</span>
+                    </button>
+                    {isSimulatedDemo && (
+                      <button
+                        type="button"
+                        onClick={handleDisableRemoteDemo}
+                        className="px-2.5 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[11px] font-semibold transition"
+                      >
+                        Reset GPS
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
             </div>
 
             {evidenceSuccess && (

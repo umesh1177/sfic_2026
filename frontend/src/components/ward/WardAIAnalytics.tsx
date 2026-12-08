@@ -35,6 +35,7 @@ import {
   Sliders
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import {
   SeasonalPrediction,
   WorkerPerformerSuggestion,
@@ -157,6 +158,10 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
     fetchAllAnalytics();
   }, [wardNumber]);
 
+  useRealtimeRefresh(['complaints', 'analytics', 'assignments'], () => {
+    fetchAllAnalytics();
+  });
+
   // Handle changing proactive alert lead time (15 or 30 days)
   const handleUpdateLeadDays = async (newDays: 15 | 30) => {
     if (newDays === leadDays) return;
@@ -259,29 +264,6 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
           <h1 className="text-xl sm:text-2xl font-black text-[#0f2925] tracking-tight">
             Analytics & Operations Intelligence
           </h1>
-          <p className="text-xs text-slate-500 font-medium max-w-2xl">
-            Mathematical Poisson seasonal forecasting, stock-style complaint index trends, geospatial chronic hotspot clustering, and workforce recognition.
-          </p>
-        </div>
-
-        <div className="flex items-center gap-2 shrink-0">
-          <button
-            onClick={() => setShowHowItWorksModal(true)}
-            className="flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 hover:bg-slate-50 transition"
-          >
-            <Info className="w-4 h-4 text-[#095c54]" />
-            <span className="hidden sm:inline">Model Logic</span>
-          </button>
-
-          <button
-            onClick={() => fetchAllAnalytics()}
-            disabled={loading}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#095c54]/10 hover:bg-[#095c54]/20 text-[#095c54] text-xs font-black transition disabled:opacity-50"
-            title="Re-run dynamic inference"
-          >
-            <RefreshCw className={`w-4 h-4 text-[#095c54] ${loading ? 'animate-spin' : ''}`} />
-            <span className="hidden sm:inline">Re-compute</span>
-          </button>
         </div>
       </div>
 
@@ -391,7 +373,7 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
           <TrendingUp className="w-4 h-4" />
           <span>2. Trend</span>
           <span className={`px-1.5 py-0.5 rounded-full text-[10px] font-black ${activeSubTab === 'trend' ? 'bg-white/20 text-white' : 'bg-slate-200 text-slate-700'}`}>
-            Stock Chart
+            Line Chart
           </span>
         </button>
 
@@ -760,80 +742,6 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
         </div>
       )}
 
-      {/* Model Transparency Modal */}
-      {showHowItWorksModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-xs p-4 animate-fadeIn">
-          <div className="bg-white rounded-3xl max-w-2xl w-full p-6 shadow-2xl border border-slate-200 space-y-5 max-h-[90vh] overflow-y-auto animate-scaleUp">
-            <div className="flex items-start justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2.5">
-                <div className="w-10 h-10 rounded-2xl bg-teal-50 border border-teal-200 text-[#095c54] flex items-center justify-center">
-                  <BarChart3 className="w-5 h-5" />
-                </div>
-                <div>
-                  <h2 className="text-lg font-black text-[#0f2925] tracking-tight">
-                    How Analytics & Mathematical Models Work
-                  </h2>
-                  <p className="text-xs text-slate-500 font-medium">
-                    Poisson cyclical surge math, stock-style trend analytics, and real PostgreSQL data
-                  </p>
-                </div>
-              </div>
-              <button
-                onClick={() => setShowHowItWorksModal(false)}
-                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-700 transition"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-
-            <div className="space-y-3.5 text-xs">
-              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-1.5">
-                <div className="flex items-center gap-2 font-black text-slate-800 text-sm">
-                  <Database className="w-4 h-4 text-[#095c54]" />
-                  <span>1. Live PostgreSQL Ingestion (No Hardcoded Strings)</span>
-                </div>
-                <p className="text-slate-600 leading-relaxed font-medium">
-                  The analytical service continuously queries real database tables: <code className="bg-slate-200 px-1 py-0.5 rounded text-[11px]">complaints</code>, <code className="bg-slate-200 px-1 py-0.5 rounded text-[11px]">worker_attendance</code>, and <code className="bg-slate-200 px-1 py-0.5 rounded text-[11px]">work_assignments</code>. Whenever a citizen submits a complaint or a worker checks in via GPS, the metrics update in real-time.
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-teal-50/60 border border-teal-200 space-y-1.5">
-                <div className="flex items-center gap-2 font-black text-teal-900 text-sm">
-                  <TrendingUp className="w-4 h-4 text-[#095c54]" />
-                  <span>2. Financial Candlestick Trend & Volatility Index</span>
-                </div>
-                <p className="text-teal-950 leading-relaxed font-medium">
-                  Calculates real civic complaint velocity, Open-High-Low-Close candle trajectories, and moving averages (SMA-7 and SMA-30) mirroring financial stock indices. When municipal squads resolve issues faster than incoming citizen reports, the index demonstrates a bullish clearance trend.
-                </p>
-              </div>
-
-              <div className="p-3.5 rounded-2xl bg-amber-50/60 border border-amber-200 space-y-1.5">
-                <div className="flex items-center gap-2 font-black text-amber-900 text-sm">
-                  <BarChart2 className="w-4 h-4 text-amber-700" />
-                  <span>3. Pure Mathematical Poisson Seasonal Model</span>
-                </div>
-                <p className="text-amber-950 leading-relaxed font-medium">
-                  Correlates monthwise occurrence distribution to calculate seasonal surge multipliers and days remaining until peak season. Allows Ward Officers to configure automated early warning notifications 15 or 30 days before peak rainfall, festive spikes, or summer organic loads.
-                </p>
-              </div>
-            </div>
-
-            <div className="pt-2 flex items-center justify-between border-t border-slate-100">
-              <span className="text-[11px] text-slate-400 font-bold flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping" />
-                Live Inference: ~14ms
-              </span>
-
-              <button
-                onClick={() => setShowHowItWorksModal(false)}
-                className="px-4 py-2 rounded-xl bg-[#095c54] text-white font-black text-xs hover:bg-[#074741] transition"
-              >
-                Understood
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   );
 };

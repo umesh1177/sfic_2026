@@ -29,6 +29,7 @@ import { Profile } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { SwachhSetuIcon } from '../SwachhSetuLogo.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 const NAVSARI_WARD_NAMES: Record<number, string> = {
   1: 'Lunsikui - Tower Road',
@@ -99,7 +100,7 @@ export const WardOfficerDashboard: React.FC<WardOfficerDashboardProps> = ({
   const [allowedTabs, setAllowedTabs] = useState<string[] | null>(initialAllowedTabs);
 
   // Sync live ward assignment & tab access permissions from server (in case Admin updated after login)
-  useEffect(() => {
+  const syncOfficerMeta = () => {
     api.getWardDashboardSummary().then(res => {
       const data: any = res?.data;
       if (data?.assigned_wards && Array.isArray(data.assigned_wards) && data.assigned_wards.length > 0) {
@@ -117,7 +118,15 @@ export const WardOfficerDashboard: React.FC<WardOfficerDashboardProps> = ({
         setAllowedTabs(data.allowed_tabs);
       }
     }).catch(() => {});
+  };
+
+  useEffect(() => {
+    syncOfficerMeta();
   }, [user?.id]);
+
+  useRealtimeRefresh(['admin'], () => {
+    syncOfficerMeta();
+  });
 
   const userWardNum = selectedWardNum;
   const wardArea = NAVSARI_WARD_NAMES[userWardNum] || `Navsari Ward ${userWardNum}`;

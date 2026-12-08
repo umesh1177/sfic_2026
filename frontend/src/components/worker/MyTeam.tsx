@@ -18,6 +18,7 @@ import {
 import { WorkAssignment, WorkAssignmentMember, WorkerProfile } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 interface MyTeamProps {
   assignments: WorkAssignment[];
@@ -118,6 +119,10 @@ export const MyTeam: React.FC<MyTeamProps> = ({
     loadTeamData();
   }, [selectedTaskId]);
 
+  useRealtimeRefresh(['teams', 'workers', 'assignments'], () => {
+    loadTeamData();
+  });
+
   const teamLeaderMember = teamMembers.find(m => m.temporary_leader);
 
   return (
@@ -129,9 +134,6 @@ export const MyTeam: React.FC<MyTeamProps> = ({
             <Users className="w-5 h-5 text-emerald-600" />
             <span>Field Team & Leadership Coordination</span>
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Navsari Municipal Corporation • Task-Specific Team Assignment & On-Site Attendance
-          </p>
         </div>
 
         {/* Task Selector Dropdown */}

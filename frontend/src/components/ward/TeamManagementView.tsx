@@ -28,6 +28,7 @@ import {
   Tags
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { ActiveTeamsMap } from './ActiveTeamsMap.js';
 import { TablePagination } from '../common/TablePagination.js';
 
@@ -122,6 +123,10 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
   useEffect(() => {
     fetchData();
   }, [wardNumber]);
+
+  useRealtimeRefresh(['teams', 'workers', 'assignments'], () => {
+    fetchData();
+  });
 
   const toggleAttendanceCollapse = (teamId: string) => {
     setCollapsedAttendance(prev => ({

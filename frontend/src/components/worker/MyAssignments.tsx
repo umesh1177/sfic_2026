@@ -59,9 +59,6 @@ export const MyAssignments: React.FC<MyAssignmentsProps> = ({
               <Calendar className="w-5 h-5 text-[#095c54]" />
               <span>All Work Assignments & Duty Log</span>
             </h2>
-            <p className="text-xs text-[#64748b] mt-1">
-              Complete log of past, present, and scheduled municipal work orders across Navsari Wards.
-            </p>
           </div>
 
           <div className="flex items-center gap-2">

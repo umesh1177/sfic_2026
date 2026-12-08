@@ -210,9 +210,6 @@ export const WardCommunityPosts: React.FC = () => {
             <Megaphone className="w-5 h-5 text-[#095c54]" />
             <span>Community &amp; Citizen Posts</span>
           </h2>
-          <p className="text-xs text-slate-500 font-medium mt-0.5">
-            Verified cleanliness completion updates, civic recognitions &amp; announcements
-          </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">

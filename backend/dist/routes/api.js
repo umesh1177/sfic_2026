@@ -14,9 +14,12 @@ const wardOfficerController_js_1 = require("../controllers/wardOfficerController
 const adminController_js_1 = require("../controllers/adminController.js");
 const supportController_js_1 = require("../controllers/supportController.js");
 const notificationsController_js_1 = require("../controllers/notificationsController.js");
+const realtimeService_js_1 = require("../services/realtimeService.js");
 const auth_js_1 = require("../middleware/auth.js");
 const store_js_1 = require("../data/store.js");
 exports.apiRouter = (0, express_1.Router)();
+// Real-Time Server-Sent Events Stream (fallback alongside WebSocket /ws)
+exports.apiRouter.get('/realtime/events', realtimeService_js_1.RealtimeService.handleSseConnection);
 // Soft authentication for optional citizen endpoints
 function softAuthenticate(req, _res, next) {
     const authHeader = req.headers.authorization;

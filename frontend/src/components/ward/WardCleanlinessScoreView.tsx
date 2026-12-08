@@ -12,6 +12,7 @@ import {
   Users
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { WardCleanlinessScore } from '../../types/index.js';
 
 export const WardCleanlinessScoreView: React.FC = () => {
@@ -33,6 +34,10 @@ export const WardCleanlinessScoreView: React.FC = () => {
   useEffect(() => {
     fetchScore();
   }, []);
+
+  useRealtimeRefresh(['complaints', 'drives', 'analytics'], () => {
+    fetchScore();
+  });
 
   if (loading) {
     return (
@@ -98,23 +103,17 @@ export const WardCleanlinessScoreView: React.FC = () => {
           </div>
         </div>
 
-        {/* Formula & Method Card */}
+        {/* Score Summary Card */}
         <div className="lg:col-span-2 p-6 rounded-3xl bg-white border border-[#e2e8f0] shadow-xs space-y-4 flex flex-col justify-between">
           <div className="space-y-2">
             <div className="flex items-center gap-2">
               <Sparkles className="w-4 h-4 text-[#095c54]" />
-              <h3 className="text-sm font-extrabold text-[#0f2925]">Configurable Municipal Score Model</h3>
+              <h3 className="text-sm font-extrabold text-[#0f2925]">Score Breakdown</h3>
             </div>
-            <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 font-mono text-xs text-slate-800">
-              <span className="font-black text-[#095c54]">Score =</span> (0.40 × C) + (0.25 × H) + (0.20 × R) + (0.15 × P)
-            </div>
-            <p className="text-xs text-slate-600 leading-relaxed font-medium">
-              Calculated dynamically from physical ward sanitation inspections (C), recurring hotspot resolution rates (H), verified citizen complaint turnaround (R), and citizen participation in community drives (P).
-            </p>
           </div>
 
           <div className="p-3 rounded-2xl bg-emerald-50 border border-emerald-200 text-xs font-bold text-emerald-950">
-            Active Breakdown: {formula_breakdown}
+            {formula_breakdown}
           </div>
         </div>
       </div>

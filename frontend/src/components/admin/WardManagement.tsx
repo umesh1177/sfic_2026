@@ -35,6 +35,7 @@ import {
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Ward, WardOfficerAssignmentHistory } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { TablePagination } from '../common/TablePagination.js';
@@ -130,6 +131,10 @@ export const WardManagement: React.FC<WardManagementProps> = ({
   useEffect(() => {
     fetchWardsAndOfficers();
   }, []);
+
+  useRealtimeRefresh(['admin', 'workers'], () => {
+    fetchWardsAndOfficers();
+  });
 
   const openEditModal = (ward: any) => {
     setEditWardModal(ward);

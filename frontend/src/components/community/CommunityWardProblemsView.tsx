@@ -16,6 +16,7 @@ import {
 } from 'lucide-react';
 import { CommunityProblem, Community } from '../../types/index.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Language } from '../../i18n/translations.js';
 
 interface CommunityWardProblemsViewProps {
@@ -56,6 +57,10 @@ export const CommunityWardProblemsView: React.FC<CommunityWardProblemsViewProps>
   useEffect(() => {
     fetchProblems();
   }, [wardFilter]);
+
+  useRealtimeRefresh(['problems', 'drives', 'approvals'], () => {
+    fetchProblems();
+  });
 
   const handleAdoptAndPlan = async (problem: CommunityProblem) => {
     setClaimingId(problem.id);

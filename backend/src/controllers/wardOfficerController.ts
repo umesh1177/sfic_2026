@@ -1600,27 +1600,35 @@ export class WardOfficerController {
       const clusters: ComplaintCluster[] = [];
 
       for (const comp of relevantComplaints) {
-        const rawLat = Number(comp.location?.latitude);
-        const rawLng = Number(comp.location?.longitude);
-        const lat = Number.isFinite(rawLat) && rawLat !== 0 ? rawLat : (20.9250 + ((Number(comp.location?.ward_number) || 3) * 0.002));
-        const lng = Number.isFinite(rawLng) && rawLng !== 0 ? rawLng : (72.9250 + ((Number(comp.location?.ward_number) || 3) * 0.0015));
-        const loc = comp.location?.landmark || comp.location?.ward_name || (comp.location as any)?.locality || `Ward ${comp.location?.ward_number || 3}`;
-        const addr = comp.location?.address || `${loc}, Navsari`;
-        const compWard = Number(comp.location?.ward_number) || (typeof targetWardNum === 'number' ? targetWardNum : 3);
+        const rawLat = Number(comp.location?.latitude ?? (comp as any).latitude);
+        const rawLng = Number(comp.location?.longitude ?? (comp as any).longitude);
+        const compWard = Number(comp.location?.ward_number ?? (comp as any).ward_number) || (typeof targetWardNum === 'number' ? targetWardNum : 3);
+        const lat = Number.isFinite(rawLat) && rawLat !== 0 ? rawLat : (20.9250 + (compWard * 0.002));
+        const lng = Number.isFinite(rawLng) && rawLng !== 0 ? rawLng : (72.9250 + (compWard * 0.0015));
+        const rawLandmark = String(comp.location?.landmark || (comp as any).landmark || '').trim();
+        const rawAddr = String(comp.location?.address || (comp as any).address || '').trim();
+        const rawWardName = String(comp.location?.ward_name || `Ward ${compWard}`).trim();
+        const addrPrimaryPart = rawAddr && !/^ward\s*\d+/i.test(rawAddr) ? rawAddr.split(',')[0].trim() : '';
+        const loc = rawLandmark || addrPrimaryPart || rawAddr || rawWardName;
+        const addr = rawAddr || `${loc}, Navsari`;
 
-        let matchedCluster = clusters.find(cl => {
+        const isGenericWardLoc = /^ward\s*\d+/i.test(loc) || loc.toLowerCase() === rawWardName.toLowerCase();
+
+        const matchedCluster = clusters.find(cl => {
           const dLat = Math.abs(cl.centerLat - lat);
           const dLng = Math.abs(cl.centerLng - lng);
           const distanceDeg = Math.sqrt(dLat * dLat + dLng * dLng);
-          const sameLoc = cl.locality.toLowerCase().includes(loc.toLowerCase()) || loc.toLowerCase().includes(cl.locality.toLowerCase());
-          return distanceDeg < 0.0035 || (sameLoc && distanceDeg < 0.008);
+          const sameSpecificLoc =
+            !isGenericWardLoc &&
+            cl.locality.toLowerCase() === loc.toLowerCase();
+          return distanceDeg < 0.0012 || (sameSpecificLoc && distanceDeg < 0.0025);
         });
 
         if (matchedCluster) {
           matchedCluster.complaints.push(comp);
-          // Gently update centroid
-          matchedCluster.centerLat = (matchedCluster.centerLat + lat) / 2;
-          matchedCluster.centerLng = (matchedCluster.centerLng + lng) / 2;
+          const n = matchedCluster.complaints.length;
+          matchedCluster.centerLat = ((matchedCluster.centerLat * (n - 1)) + lat) / n;
+          matchedCluster.centerLng = ((matchedCluster.centerLng * (n - 1)) + lng) / n;
         } else {
           clusters.push({
             centerLat: lat,
@@ -1693,12 +1701,12 @@ export class WardOfficerController {
       // Filter seedHotspots strictly to officer's assigned ward(s)
       const relevantSeed = (seedHotspots || []).filter(h => officerWards.includes(h.ward_number));
 
-      // Combine dynamic hotspots first, followed by seed hotspots that don't collide
+      // Combine dynamic citizen-submitted hotspots first, followed by non-overlapping seed hotspots
       let combined = [...dynamicHotspots];
       for (const s of relevantSeed) {
         const collides = combined.some(d => {
           const dist = Math.sqrt(Math.pow(d.latitude - s.latitude, 2) + Math.pow(d.longitude - s.longitude, 2));
-          return dist < 0.002 || d.locality.toLowerCase() === s.locality.toLowerCase();
+          return dist < 0.0012;
         });
         if (!collides) {
           combined.push(s);

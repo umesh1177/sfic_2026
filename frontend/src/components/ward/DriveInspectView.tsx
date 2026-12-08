@@ -41,6 +41,7 @@ import { MapContainer, TileLayer, Marker, Popup, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { ActivityRegistration } from '../../types/index.js';
 import { CertificateCard, DriveCertificateData, printCertificate, downloadCertificateHtml } from '../common/CertificateCard.js';
 import { DigitalSignaturePad } from '../common/DigitalSignaturePad.js';
@@ -139,6 +140,10 @@ export const DriveInspectView: React.FC<DriveInspectViewProps> = ({
   useEffect(() => {
     fetchDriveDetails();
   }, [activity.id]);
+
+  useRealtimeRefresh(['drives', 'approvals', 'certificates'], () => {
+    fetchDriveDetails();
+  });
 
   const handleToggleAttendance = async (regId: string, nextStatus: 'present' | 'absent') => {
     try {

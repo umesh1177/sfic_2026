@@ -19,6 +19,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { WardDashboardSummary } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { ComplaintDetailsModal } from './ComplaintDetailsModal.js';
@@ -49,21 +50,25 @@ export const WardOverview: React.FC<WardOverviewProps> = ({
 
   const t = translations[lang];
 
-  const fetchSummary = async () => {
-    setLoading(true);
+  const fetchSummary = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const res = await api.getWardDashboardSummary(wardNumber);
       setSummary(res.data);
     } catch (err) {
       console.error('Failed to load ward dashboard summary:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchSummary();
   }, [wardNumber]);
+
+  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'approvals'], () => {
+    fetchSummary(true);
+  });
 
   if (loading) {
     return (
@@ -207,7 +212,7 @@ export const WardOverview: React.FC<WardOverviewProps> = ({
             <span>{t.telemetry_online}</span>
           </span>
           <button
-            onClick={fetchSummary}
+            onClick={() => fetchSummary()}
             className="p-2 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-600 border border-slate-200 transition shadow-2xs"
             title="Refresh summary"
           >

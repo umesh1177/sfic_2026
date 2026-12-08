@@ -142,9 +142,6 @@ export const CertificatesTableView: React.FC<CertificatesTableViewProps> = ({
                     {certificates.length} {certificates.length === 1 ? 'Credential' : 'Credentials'}
                   </span>
                 </div>
-                <p className="text-xs text-slate-500 font-medium mt-1 leading-relaxed max-w-2xl">
-                  {subtitle}
-                </p>
               </div>
             </div>
 

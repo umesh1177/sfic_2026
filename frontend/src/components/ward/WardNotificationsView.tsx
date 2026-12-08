@@ -11,6 +11,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { AppNotification } from '../../types/index.js';
 
 export const WardNotificationsView: React.FC = () => {
@@ -35,6 +36,10 @@ export const WardNotificationsView: React.FC = () => {
   useEffect(() => {
     fetchNotifications();
   }, []);
+
+  useRealtimeRefresh(['notifications', 'complaints', 'drives', 'approvals'], () => {
+    fetchNotifications();
+  });
 
   const handleMarkRead = async (id: string) => {
     setNotifications(prev => prev.map(n => (n.id === id ? { ...n, is_read: true } : n)));

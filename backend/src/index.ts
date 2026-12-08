@@ -1,3 +1,4 @@
+import http from 'node:http';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
@@ -8,6 +9,7 @@ import { ensureDatabaseInitialized } from './data/bootstrapDb.js';
 import { DbRepository } from './data/dbRepository.js';
 import { PushService } from './services/pushService.js';
 import { AIService } from './services/aiService.js';
+import { RealtimeService } from './services/realtimeService.js';
 
 import path from 'path';
 import fs from 'fs';
@@ -81,6 +83,9 @@ app.get('/api/health', (_req, res) => {
   });
 });
 
+// Broadcast live WebSocket / SSE updates after successful CRUD mutations
+app.use('/api', RealtimeService.crudBroadcastMiddleware);
+
 // Mount consolidated REST routes
 app.use('/api', apiRouter);
 
@@ -101,7 +106,10 @@ app.use((err: any, _req: express.Request, res: express.Response, _next: express.
   });
 });
 
-app.listen(PORT, '0.0.0.0', async () => {
+const server = http.createServer(app);
+RealtimeService.attachWebSocketServer(server);
+
+server.listen(PORT, '0.0.0.0', async () => {
   console.log(`================================================================`);
   console.log(`  SWACHH SETU CITIZEN BACKEND (SIH PS000089)`);
   console.log(`  Navsari Municipal Corporation, Gujarat`);

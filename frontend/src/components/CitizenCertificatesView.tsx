@@ -1,5 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { Profile } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 import { CertificatesTableView } from './common/CertificatesTableView.js';
@@ -44,6 +45,10 @@ export const CitizenCertificatesView: React.FC<CitizenCertificatesViewProps> = (
   useEffect(() => {
     fetchCertificates();
   }, [user?.id]);
+
+  useRealtimeRefresh(['certificates', 'drives'], () => {
+    fetchCertificates();
+  });
 
   return (
     <div className="space-y-4 pb-20 max-w-7xl mx-auto px-2 sm:px-4 md:px-6 animate-fadeIn">

@@ -21,6 +21,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { WardOfficerRecord, WardOfficerAssignmentHistory } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 
@@ -114,6 +115,10 @@ export const WardOfficerManagement: React.FC<WardOfficerManagementProps> = ({ la
   useEffect(() => {
     fetchOfficers();
   }, []);
+
+  useRealtimeRefresh(['admin'], () => {
+    fetchOfficers();
+  });
 
   // Filter & Pagination
   const filteredOfficers = officers.filter(o => {

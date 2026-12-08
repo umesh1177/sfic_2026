@@ -4,6 +4,7 @@ var __importDefault = (this && this.__importDefault) || function (mod) {
 };
 Object.defineProperty(exports, "__esModule", { value: true });
 exports.app = void 0;
+const node_http_1 = __importDefault(require("node:http"));
 const express_1 = __importDefault(require("express"));
 const cors_1 = __importDefault(require("cors"));
 const dotenv_1 = __importDefault(require("dotenv"));
@@ -14,6 +15,7 @@ const bootstrapDb_js_1 = require("./data/bootstrapDb.js");
 const dbRepository_js_1 = require("./data/dbRepository.js");
 const pushService_js_1 = require("./services/pushService.js");
 const aiService_js_1 = require("./services/aiService.js");
+const realtimeService_js_1 = require("./services/realtimeService.js");
 const path_1 = __importDefault(require("path"));
 const fs_1 = __importDefault(require("fs"));
 const envPaths = [
@@ -77,6 +79,8 @@ app.get('/api/health', (_req, res) => {
         timestamp: new Date().toISOString()
     });
 });
+// Broadcast live WebSocket / SSE updates after successful CRUD mutations
+app.use('/api', realtimeService_js_1.RealtimeService.crudBroadcastMiddleware);
 // Mount consolidated REST routes
 app.use('/api', api_js_1.apiRouter);
 // Global 404 handler
@@ -94,7 +98,9 @@ app.use((err, _req, res, _next) => {
         error: process.env.NODE_ENV === 'production' ? 'Internal municipal server error' : err.message
     });
 });
-app.listen(PORT, '0.0.0.0', async () => {
+const server = node_http_1.default.createServer(app);
+realtimeService_js_1.RealtimeService.attachWebSocketServer(server);
+server.listen(PORT, '0.0.0.0', async () => {
     console.log(`================================================================`);
     console.log(`  SWACHH SETU CITIZEN BACKEND (SIH PS000089)`);
     console.log(`  Navsari Municipal Corporation, Gujarat`);
