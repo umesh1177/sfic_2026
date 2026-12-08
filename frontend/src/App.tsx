@@ -23,6 +23,7 @@ import { OfflineSyncBanner } from './components/common/OfflineSyncBanner.js';
 import { PwaNotificationManager } from './components/common/PwaNotificationManager.js';
 import { PublicCertificateVerificationModal } from './components/common/PublicCertificateVerificationModal.js';
 import { api } from './services/api.js';
+import { useRealtimeRefresh } from './services/realtime.js';
 import { Profile, AppNotification, ComplaintCategory, Complaint } from './types/index.js';
 import { Language, translations } from './i18n/translations.js';
 import { startDomTranslationSync } from './i18n/domTranslator.js';
@@ -170,6 +171,13 @@ export const App: React.FC = () => {
     api.getDashboard().then(res => setDashboardData(res.data)).catch(() => {});
     setComplaintsRefreshTrigger(Date.now());
   };
+
+  useRealtimeRefresh(['complaints', 'drives', 'notifications', 'certificates'], () => {
+    api.getDashboard().then(res => setDashboardData(res.data)).catch(() => {});
+    if (localStorage.getItem('clean_navsari_token')) {
+      api.getNotifications().then(res => setNotifications(res.data)).catch(() => {});
+    }
+  });
 
   // 1. Loading screen while checking authentication token
   if (isInitializing) {

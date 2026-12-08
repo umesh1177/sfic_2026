@@ -100,9 +100,6 @@ export const WorkCompletionReports: React.FC<WorkCompletionReportsProps> = ({
             <FileCheck2 className="w-5 h-5 text-emerald-600" />
             <span>Task Completion & Verification Reports</span>
           </h2>
-          <p className="text-xs text-slate-500 mt-1">
-            Official Ward 3 Municipal Closeout Workflow • Temporary Team Leader Consolidation
-          </p>
         </div>
 
         <div className="flex items-center gap-2">

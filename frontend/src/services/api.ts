@@ -71,7 +71,11 @@ function resolveApiBaseUrl(): string {
   return normalized.endsWith('/api') ? normalized : `${normalized}/api`;
 }
 
-const API_BASE_URL = resolveApiBaseUrl();
+export const API_BASE_URL = resolveApiBaseUrl();
+
+export function getApiBaseUrl(): string {
+  return API_BASE_URL;
+}
 
 class ApiService {
   private getHeaders(): HeadersInit {

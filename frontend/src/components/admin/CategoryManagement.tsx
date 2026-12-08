@@ -25,6 +25,7 @@ import {
   CalendarCheck
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { ComplaintCategory } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { TablePagination } from '../common/TablePagination.js';
@@ -135,6 +136,10 @@ export const CategoryManagement: React.FC<CategoryManagementProps> = ({ lang }) 
   useEffect(() => {
     fetchCategories();
   }, []);
+
+  useRealtimeRefresh(['admin'], () => {
+    fetchCategories();
+  });
 
   const filteredCategories = categories.filter(c => {
     const q = searchQuery.toLowerCase();

@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import { CommunityProblem } from '../../types/index.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { MiniMapLocationPicker } from '../MiniMapLocationPicker.js';
 import { Language } from '../../i18n/translations.js';
 
@@ -121,6 +122,10 @@ export const WardCommunityProblemsView: React.FC<WardCommunityProblemsViewProps>
   useEffect(() => {
     fetchProblems();
   }, [wardNumber]);
+
+  useRealtimeRefresh(['problems', 'drives', 'approvals'], () => {
+    fetchProblems();
+  });
 
   const toggleEquipment = (item: string) => {
     setSelectedEquipment(prev =>

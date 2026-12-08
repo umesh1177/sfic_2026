@@ -69,9 +69,6 @@ export const WardReportsAnalytics: React.FC = () => {
           <h2 className="text-xl font-extrabold text-[#0f2925] tracking-tight">
             Ward Reports & Operations Analytics
           </h2>
-          <p className="text-xs text-slate-500 mt-0.5">
-            Exportable Municipal Operational Data for Ward 3 · Navsari Municipal Corporation
-          </p>
         </div>
 
         <button

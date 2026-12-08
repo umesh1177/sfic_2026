@@ -10,6 +10,7 @@ import {
 import { MapContainer, TileLayer, Marker, Popup, Tooltip, Circle, useMap } from 'react-leaflet';
 import L from 'leaflet';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { WardHotspot } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { ComplaintDetailsModal } from './ComplaintDetailsModal.js';
@@ -116,6 +117,10 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
   useEffect(() => {
     fetchHotspots();
   }, [categoryFilter, frequencyFilter, ward]);
+
+  useRealtimeRefresh(['complaints', 'analytics'], () => {
+    fetchHotspots();
+  });
 
   const mapCenter: [number, number] = selectedHotspot
     ? [selectedHotspot.latitude, selectedHotspot.longitude]

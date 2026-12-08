@@ -42,6 +42,7 @@ import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { StatusProgressionStepper } from '../common/StatusProgressionStepper.js';
 import { TablePagination } from '../common/TablePagination.js';
 
@@ -359,6 +360,10 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
       if (res.data) setCategoriesList(res.data);
     }).catch(() => {});
   }, [complaintId]);
+
+  useRealtimeRefresh(['complaints', 'assignments', 'workers'], () => {
+    fetchDetails();
+  });
 
   // Handle Category Reclassification with Human-in-the-Loop Active Learning
   const handleReclassifyCategory = async (trainModel: boolean) => {

@@ -20,6 +20,7 @@ import {
   AlertTriangle
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 export const WorkerManagementView: React.FC = () => {
   const [workers, setWorkers] = useState<any[]>([]);
@@ -135,6 +136,10 @@ export const WorkerManagementView: React.FC = () => {
   useEffect(() => {
     fetchWorkers();
   }, []);
+
+  useRealtimeRefresh(['workers', 'teams', 'admin'], () => {
+    fetchWorkers();
+  });
 
   const handleToggleSkill = (skill: string) => {
     if (selectedSkills.includes(skill)) {

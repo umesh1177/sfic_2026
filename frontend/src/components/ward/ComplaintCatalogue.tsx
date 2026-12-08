@@ -24,6 +24,7 @@ import {
   Trash2
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { ComplaintViewModal } from './ComplaintViewModal.js';
 import { ComplaintInspectView } from './ComplaintInspectView.js';
 import { StatusProgressionStepper } from '../common/StatusProgressionStepper.js';
@@ -94,8 +95,8 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
   const [totalCount, setTotalCount] = useState<number>(0);
 
   // Load complaints
-  const fetchComplaints = async () => {
-    setLoading(true);
+  const fetchComplaints = async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const targetStatus = catalogueView === 'resolved' ? 'resolved' : (status !== 'all' ? status : undefined);
       const res = await api.getWardComplaints({
@@ -119,13 +120,17 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
     } catch (err) {
       console.error('Failed to fetch complaints:', err);
     } finally {
-      setLoading(false);
+      if (!silent) setLoading(false);
     }
   };
 
   useEffect(() => {
     fetchComplaints();
   }, [search, status, category, priority, progressStatus, wardFilter, assignment, locationFilter, additionalFlags, sortBy, page, catalogueView]);
+
+  useRealtimeRefresh(['complaints', 'assignments'], () => {
+    fetchComplaints(true);
+  });
 
   // Handle Reopen Problem
   const handleConfirmReopen = async (e: React.FormEvent) => {
@@ -242,7 +247,7 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
             </button>
           )}
           <button
-            onClick={fetchComplaints}
+            onClick={() => fetchComplaints()}
             className="p-2 rounded-xl bg-white hover:bg-slate-50 text-slate-600 border border-[#e2e8f0] transition shadow-2xs"
             title="Refresh catalogue"
           >

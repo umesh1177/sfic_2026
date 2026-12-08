@@ -78,9 +78,6 @@ export const CommunityAnalytics: React.FC<CommunityAnalyticsProps> = ({ summary 
               <h2 className="text-base font-extrabold text-[#0f2925] tracking-tight">
                 AI Civic Intelligence & Predictions
               </h2>
-              <p className="text-xs text-slate-500">
-                Trained on verified Navsari Municipal Corporation ground statistics
-              </p>
             </div>
           </div>
 
@@ -194,7 +191,6 @@ export const CommunityAnalytics: React.FC<CommunityAnalyticsProps> = ({ summary 
               <h3 className="text-sm font-extrabold text-slate-900">
                 Monthly Volunteer Mobilization
               </h3>
-              <p className="text-xs text-slate-500">Participating citizens per month</p>
             </div>
             <span className="text-xs font-bold text-[#095c54] bg-teal-50 px-2.5 py-1 rounded-full">
               +42% Growth
@@ -231,7 +227,6 @@ export const CommunityAnalytics: React.FC<CommunityAnalyticsProps> = ({ summary 
             <h3 className="text-sm font-extrabold text-slate-900">
               Cleanliness Activity Composition
             </h3>
-            <p className="text-xs text-slate-500">Drive types organized in 2026</p>
           </div>
 
           <div className="space-y-3 pt-2">

@@ -26,6 +26,7 @@ import {
 import { Profile, CommunityDashboardSummary, CommunityActivity, CommunityProblem } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { SwachhSetuLogo, SwachhSetuIcon } from '../SwachhSetuLogo.js';
 
 // Tab Components
@@ -161,6 +162,10 @@ export const CommunityHeadDashboard: React.FC<CommunityHeadDashboardProps> = ({
   useEffect(() => {
     loadData();
   }, []);
+
+  useRealtimeRefresh(['drives', 'approvals', 'problems', 'certificates', 'communities', 'notifications'], () => {
+    loadData();
+  });
 
   useEffect(() => {
     if (activeTab === 'activities' || activeTab === 'certificates') {

@@ -15,6 +15,7 @@ import {
   Check
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 export const WorkAssignmentsView: React.FC = () => {
   const [assignments, setAssignments] = useState<any[]>([]);
@@ -62,6 +63,10 @@ export const WorkAssignmentsView: React.FC = () => {
   useEffect(() => {
     fetchAssignments();
   }, []);
+
+  useRealtimeRefresh(['assignments', 'workers', 'teams', 'complaints'], () => {
+    fetchAssignments();
+  });
 
   const handleCreateAssignment = async (e: React.FormEvent) => {
     e.preventDefault();

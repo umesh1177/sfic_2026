@@ -94,9 +94,6 @@ export const WorkLocationMap: React.FC<WorkLocationMapProps> = ({
             <MapPin className="w-5 h-5 text-[#095c54]" />
             <span>Work Location & GIS Geofence Navigation</span>
           </h2>
-          <p className="text-xs text-[#64748b] mt-1">
-            Navsari Municipal Ward 3 GIS Boundaries · PostGIS Radial Boundary
-          </p>
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">

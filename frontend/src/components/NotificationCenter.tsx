@@ -16,6 +16,7 @@ import {
   RefreshCw
 } from 'lucide-react';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { AppNotification, DriveCompletionCertificate } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 import { CompletionCertificateModal } from './CompletionCertificateModal.js';
@@ -117,6 +118,10 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
   useEffect(() => {
     fetchNotifications();
   }, []);
+
+  useRealtimeRefresh(['notifications', 'complaints', 'drives', 'certificates'], () => {
+    fetchNotifications();
+  });
 
   const markAsRead = async (id: string) => {
     setNotifications(prev => prev.map(n => (n.id === id ? { ...n, is_read: true } : n)));
@@ -226,9 +231,6 @@ export const NotificationCenter: React.FC<NotificationCenterProps> = ({
               </span>
             )}
           </h2>
-          <p className="text-xs text-[#64748b] mt-0.5">
-            Stay updated with real-time complaint progress, municipal cleanliness drives, and civic announcements.
-          </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto shrink-0">

@@ -27,6 +27,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { Complaint, ComplaintStatus } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 import { StatusProgressionStepper } from './common/StatusProgressionStepper.js';
@@ -101,6 +102,10 @@ export const MyComplaints: React.FC<MyComplaintsProps> = ({ onOpenReport, lang, 
     window.addEventListener('focus', handleFocus);
     return () => window.removeEventListener('focus', handleFocus);
   }, [selectedStatus, searchQuery, refreshTrigger]);
+
+  useRealtimeRefresh(['complaints', 'assignments'], () => {
+    fetchComplaints();
+  });
 
   const handleReopen = async (complaintId: string) => {
     if (!reopenReason.trim()) {

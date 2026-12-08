@@ -21,6 +21,7 @@ import {
   Languages
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Language } from '../../i18n/translations.js';
 
 interface StaffManagementProps {
@@ -101,6 +102,10 @@ export const StaffManagement: React.FC<StaffManagementProps> = ({ lang }) => {
   useEffect(() => {
     fetchData();
   }, []);
+
+  useRealtimeRefresh(['admin', 'workers'], () => {
+    fetchData();
+  });
 
   // Filtered lists
   const filteredWorkers = workers.filter(w => {

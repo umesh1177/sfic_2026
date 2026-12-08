@@ -26,6 +26,7 @@ import {
   ExternalLink
 } from 'lucide-react';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { CleanlinessDrive } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 
@@ -182,6 +183,10 @@ export const CleanlinessDrives: React.FC<CleanlinessDrivesProps> = ({ lang }) =>
   useEffect(() => {
     fetchDrives();
   }, []);
+
+  useRealtimeRefresh(['drives', 'approvals'], () => {
+    fetchDrives();
+  });
 
   const handleRegister = async (driveId: string) => {
     setActionError('');

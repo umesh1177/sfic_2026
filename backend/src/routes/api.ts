@@ -11,10 +11,14 @@ import { WardOfficerController } from '../controllers/wardOfficerController.js';
 import { AdminController } from '../controllers/adminController.js';
 import { SupportController } from '../controllers/supportController.js';
 import { NotificationsController } from '../controllers/notificationsController.js';
+import { RealtimeService } from '../services/realtimeService.js';
 import { authenticate, AuthenticatedRequest } from '../middleware/auth.js';
 import { store } from '../data/store.js';
 
 export const apiRouter = Router();
+
+// Real-Time Server-Sent Events Stream (fallback alongside WebSocket /ws)
+apiRouter.get('/realtime/events', RealtimeService.handleSseConnection);
 
 // Soft authentication for optional citizen endpoints
 function softAuthenticate(req: AuthenticatedRequest, _res: Response, next: NextFunction): void {

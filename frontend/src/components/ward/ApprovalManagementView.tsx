@@ -21,6 +21,7 @@ import {
   Globe
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 const NAVSARI_WARD_NAMES: Record<number, string> = {
   1: 'Lunsikui - Tower Road',
@@ -104,6 +105,10 @@ export const ApprovalManagementView: React.FC<ApprovalManagementViewProps> = ({ 
       fetchApprovals('all');
     }
   }, [wardNumber]);
+
+  useRealtimeRefresh(['approvals', 'drives', 'communities', 'problems'], () => {
+    fetchApprovals(selectedWard);
+  });
 
   const handleWardSelect = (ward: string | number) => {
     setSelectedWard(ward);

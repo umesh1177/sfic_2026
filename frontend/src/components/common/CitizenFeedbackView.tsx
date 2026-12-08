@@ -175,9 +175,6 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
             <h2 className="text-xl sm:text-2xl font-black text-[#0f2925] tracking-tight">
               Citizen Satisfaction &amp; Quality Reviews
             </h2>
-            <p className="text-xs text-slate-500 mt-1 max-w-2xl">
-              Verified post-resolution satisfaction reviews submitted by citizens across Navsari. Every feedback entry is linked directly to its resolved municipal complaint.
-            </p>
           </div>
 
           <div className="flex items-center gap-2 self-start sm:self-auto">

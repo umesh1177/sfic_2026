@@ -46,6 +46,7 @@ import {
 } from 'react-leaflet';
 import L from 'leaflet';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Language } from '../../i18n/translations.js';
 import { TablePagination } from '../common/TablePagination.js';
 import { ComplaintsTrendView } from '../ward/ComplaintsTrendView.js';
@@ -332,6 +333,11 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
   useEffect(() => {
     fetchWardAnalysis(selectedWardNumber);
   }, [selectedWardNumber]);
+
+  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'drives', 'problems', 'analytics'], () => {
+    fetchWardAnalysis(selectedWardNumber);
+    fetchWardWiseSeasonal(adminLeadDays);
+  });
 
   useEffect(() => {
     if (activeSubTab === 'ai_analytics') {
@@ -888,9 +894,6 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
                       <TrendingUp className="w-4 h-4 text-[#095c54]" />
                       Dynamic Cleanliness Score Breakdown (Ward {wardInfo.ward_number})
                     </h3>
-                    <p className="text-xs text-slate-500 font-medium">
-                      Computed live from real database metrics: 40% Resolution + 25% SLA Compliance + 20% Hotspot Control + 15% Civic Participation
-                    </p>
                   </div>
                   <span className="px-3 py-1 rounded-full bg-teal-50 text-[#095c54] font-black text-xs border border-teal-200 self-start sm:self-auto">
                     Score: {wardInfo.cleanliness_score} / 100 (Grade {wardInfo.cleanliness_grade})
@@ -1151,9 +1154,6 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
                       <h3 className="text-sm sm:text-base font-black text-[#0f2925]">
                         6-Month Activity Trend
                       </h3>
-                      <p className="text-xs text-slate-500 font-medium">
-                        Real monthly reported vs resolved volume
-                      </p>
                     </div>
                     <div className="flex items-center gap-3 text-[11px] font-bold">
                       <span className="flex items-center gap-1 text-slate-600">
@@ -1533,9 +1533,6 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
                       <Sparkles className="w-4 h-4 text-[#095c54]" />
                       AI Executive Insights — Ward {wardInfo.ward_number}
                     </h3>
-                    <p className="text-xs text-slate-500 font-medium">
-                      Real-time findings synthesized strictly from Ward {wardInfo.ward_number}&apos;s live operational database
-                    </p>
                   </div>
                   <span className="px-2.5 py-1 rounded-full bg-teal-50 text-[#095c54] text-[10px] font-black border border-teal-200">
                     {aiData.seasonal?.forecast_month || 'Live'}
@@ -1624,68 +1621,25 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
               {/* Analytics View A: WARD-WISE SEASONAL RISK MATRIX & MATHEMATICAL PREDICTIONS */}
               {aiView === 'seasonal' && (
                 <div className="space-y-4">
-                  {/* Proactive Notification Lead Time Settings Banner */}
-                  <div className="bg-gradient-to-r from-emerald-950 via-teal-900 to-[#095c54] text-white p-4 sm:p-5 rounded-3xl shadow-lg border border-teal-800 space-y-3">
-                    <div className="flex flex-wrap items-center justify-between gap-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center gap-2">
-                          <Bell className="w-4 h-4 text-amber-300 animate-bounce" />
-                          <span className="text-xs font-black text-amber-300 uppercase tracking-wider">
-                            Citywide Early Warning Notification Lead Time
-                          </span>
-                        </div>
-                        <h3 className="text-base sm:text-lg font-black tracking-tight text-white">
-                          Automated Seasonal Warning Lead: {adminLeadDays} Days Prior to Surge
-                        </h3>
-                        <p className="text-xs text-teal-100 max-w-2xl font-medium">
-                          Ward Officers and Headquarters receive proactive alerts <strong>15 days</strong> or <strong>30 days</strong> before cyclical historical problem peaks (e.g. July waterlogging alerts triggered June 1st or mid-June).
-                        </p>
-                      </div>
-
-                      {/* Lead Days Toggle Buttons */}
-                      <div className="flex items-center gap-2 bg-black/30 p-1.5 rounded-2xl border border-white/10 shrink-0">
-                        <button
-                          onClick={() => handleUpdateAdminLeadDays(30)}
-                          className={`px-4 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                            adminLeadDays === 30
-                              ? 'bg-amber-400 text-slate-950 shadow-md scale-105'
-                              : 'text-white hover:bg-white/10'
-                          }`}
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>30 Days Before</span>
-                        </button>
-
-                        <button
-                          onClick={() => handleUpdateAdminLeadDays(15)}
-                          className={`px-4 py-2 rounded-xl text-xs font-black transition flex items-center gap-1.5 ${
-                            adminLeadDays === 15
-                              ? 'bg-amber-400 text-slate-950 shadow-md scale-105'
-                              : 'text-white hover:bg-white/10'
-                          }`}
-                        >
-                          <Clock className="w-3.5 h-3.5" />
-                          <span>15 Days Before</span>
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-
                   {/* Navsari Citywide WARD-WISE Seasonal Breakdown Matrix */}
                   <div className="bg-white rounded-3xl border border-[#e2e8f0] shadow-sm overflow-hidden space-y-3 p-4 sm:p-5">
                     <div className="flex items-center justify-between flex-wrap gap-2">
-                      <div>
-                        <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
-                          <CloudRain className="w-4 h-4 text-[#095c54]" />
-                          <span>Navsari Citywide Ward-Wise Seasonal Analysis & Alert Matrix</span>
-                        </h3>
-                        <p className="text-xs text-slate-500 font-medium">
-                          Comparing cyclical mathematical predictions and proactive alert trigger states across all 14 wards
-                        </p>
+                      <h3 className="text-sm sm:text-base font-black text-slate-900 flex items-center gap-2">
+                        <CloudRain className="w-4 h-4 text-[#095c54]" />
+                        <span>Navsari Citywide Ward-Wise Seasonal Analysis & Alert Matrix</span>
+                      </h3>
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-bold text-slate-500 bg-slate-100 px-2.5 py-1 rounded-xl">
+                          Lead Window: {adminLeadDays} Days
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateAdminLeadDays(adminLeadDays === 30 ? 15 : 30)}
+                          className="px-3 py-1.5 rounded-xl bg-[#095c54] text-white text-xs font-bold hover:bg-[#074741] transition"
+                        >
+                          Switch to {adminLeadDays === 30 ? '15' : '30'}d Lead
+                        </button>
                       </div>
-                      <span className="text-xs font-bold text-slate-400">
-                        Active Lead: {adminLeadDays} Days
-                      </span>
                     </div>
 
                     <div className="overflow-x-auto">

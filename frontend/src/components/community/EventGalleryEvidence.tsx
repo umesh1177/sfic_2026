@@ -276,9 +276,6 @@ export const EventGalleryEvidence: React.FC<EventGalleryEvidenceProps> = ({
           <h1 className="text-xl sm:text-2xl font-extrabold text-slate-900">
             Event Gallery & Cleanliness Evidence
           </h1>
-          <p className="text-xs text-slate-500 font-medium">
-            Upload Before, During, and After documentation for AI validation and official Ward Officer verification.
-          </p>
         </div>
 
         {isCompleted ? (

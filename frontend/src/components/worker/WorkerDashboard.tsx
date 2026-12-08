@@ -25,6 +25,7 @@ import {
 import { Profile, WorkerProfile, WorkerDashboardSummary, WorkAssignment } from '../../types/index.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { SwachhSetuLogo, SwachhSetuIcon } from '../SwachhSetuLogo.js';
 
 // 5 Tab Components
@@ -83,6 +84,10 @@ export const WorkerDashboard: React.FC<WorkerDashboardProps> = ({
   useEffect(() => {
     loadWorkerData();
   }, []);
+
+  useRealtimeRefresh(['assignments', 'workers', 'teams', 'complaints'], () => {
+    loadWorkerData();
+  });
 
   const handleNavigateTab = (tabId: string, assignmentId?: string) => {
     // Map legacy / sub-actions cleanly to the 5 primary tabs

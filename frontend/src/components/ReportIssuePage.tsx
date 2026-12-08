@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import {
   MapContainer,
   TileLayer,
+  GeoJSON,
   useMap,
   useMapEvents
 } from 'react-leaflet';
@@ -44,8 +45,44 @@ import {
 import { checkTextForAbuse } from '../utils/moderation.js';
 import { ComplaintCategory, Complaint } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
-import { MAP_CONFIG } from '../config/mapConfig.js';
+import { MAP_CONFIG, OFFICIAL_NAVSARI_WARDS_GEOJSON } from '../config/mapConfig.js';
 import { CategoryVisualSymbol } from './CategoryVisualSymbol.js';
+
+function isPointInPolygon(lngLat: [number, number], ring: number[][]): boolean {
+  const [x, y] = lngLat;
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const xi = ring[i][0], yi = ring[i][1];
+    const xj = ring[j][0], yj = ring[j][1];
+    const intersect = (yi > y) !== (yj > y) && x < ((xj - xi) * (y - yi)) / (yj - yi) + xi;
+    if (intersect) inside = !inside;
+  }
+  return inside;
+}
+
+function getPolygonCentroid(ring: number[][]): [number, number] {
+  if (!ring || ring.length === 0) return MAP_CONFIG.center;
+  let sumLat = 0;
+  let sumLng = 0;
+  const count = ring.length > 1 && ring[0][0] === ring[ring.length - 1][0] && ring[0][1] === ring[ring.length - 1][1]
+    ? ring.length - 1
+    : ring.length;
+  for (let i = 0; i < count; i++) {
+    sumLng += Number(ring[i][0]);
+    sumLat += Number(ring[i][1]);
+  }
+  return [Number((sumLat / count).toFixed(6)), Number((sumLng / count).toFixed(6))];
+}
+
+function isInsideNavsariCity(lat: number, lng: number): boolean {
+  return lat >= 20.84 && lat <= 21.03 && lng >= 72.83 && lng <= 73.04;
+}
+
+function clampToNavsariBounds(lat: number, lng: number): [number, number] {
+  const cLat = Math.max(20.85, Math.min(21.01, lat));
+  const cLng = Math.max(72.84, Math.min(73.02, lng));
+  return [Number(cLat.toFixed(6)), Number(cLng.toFixed(6))];
+}
 
 interface ReportIssuePageProps {
   onBack: () => void;
@@ -59,12 +96,16 @@ interface ReportIssuePageProps {
 function MapCenterController({ center }: { center: [number, number] }) {
   const map = useMap();
   useEffect(() => {
-    map.flyTo(center, 16, { duration: 1.2 });
+    const cur = map.getCenter();
+    const dist = Math.hypot(cur.lat - center[0], cur.lng - center[1]);
+    if (dist > 0.00005) {
+      map.flyTo(center, Math.max(map.getZoom(), 15), { duration: 0.8 });
+    }
   }, [center, map]);
   return null;
 }
 
-// Map event listener: updates picked location as user drags or clicks the map (Uber/Rapido style)
+// Map event listener: updates picked location as user drags or clicks the map
 function MapMoveListener({ onLocationChanged }: { onLocationChanged: (lat: number, lng: number) => void }) {
   const map = useMapEvents({
     dragend() {
@@ -72,8 +113,9 @@ function MapMoveListener({ onLocationChanged }: { onLocationChanged: (lat: numbe
       onLocationChanged(c.lat, c.lng);
     },
     click(e) {
-      map.flyTo(e.latlng, map.getZoom(), { duration: 0.5 });
-      onLocationChanged(e.latlng.lat, e.latlng.lng);
+      const [cLat, cLng] = clampToNavsariBounds(e.latlng.lat, e.latlng.lng);
+      map.flyTo([cLat, cLng], Math.max(map.getZoom(), 15), { duration: 0.45 });
+      onLocationChanged(cLat, cLng);
     }
   });
   return null;
@@ -307,16 +349,18 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   const [pendingCategoryChange, setPendingCategoryChange] = useState<string | null>(null);
   const [isUrgent, setIsUrgent] = useState<boolean>(false);
 
-  // 3. Location & Map State (Uber/Rapido style)
+  // 3. Location & Map State (Always anchored to Navsari Municipal Bounds)
   const [selectedWardNumber, setSelectedWardNumber] = useState<number>(3);
   const [isManualWardSelected, setIsManualWardSelected] = useState<boolean>(false);
   const [mapCenter, setMapCenter] = useState<[number, number]>(MAP_CONFIG.center);
-  const [address, setAddress] = useState<string>('Detecting location...');
+  const [isOutsideNavsariGps, setIsOutsideNavsariGps] = useState<boolean>(false);
+  const [wardsGeoJson, setWardsGeoJson] = useState<GeoJSON.FeatureCollection>(OFFICIAL_NAVSARI_WARDS_GEOJSON);
+  const [address, setAddress] = useState<string>('Near Dudhiya Talao, Ward 3, Navsari');
   const [landmark, setLandmark] = useState<string>('');
   const [isGpsLoading, setIsGpsLoading] = useState<boolean>(true);
   const [gpsError, setGpsError] = useState<string | null>(null);
 
-  const NAVSARI_WARDS_LIST = [
+  const FALLBACK_NAVSARI_WARDS = [
     { number: 1, name: 'Ward 1 - Lunsikui / Tower Road', center: [20.9475, 72.9275] as [number, number] },
     { number: 2, name: 'Ward 2 - Station Road / Fuwara', center: [20.9475, 72.9425] as [number, number] },
     { number: 3, name: 'Ward 3 - Dudhiya Talao / Ashapuri', center: [20.9325, 72.9275] as [number, number] },
@@ -332,8 +376,48 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     { number: 13, name: 'Ward 13 - Dandi Coastal Corridor', center: [20.9350, 72.8925] as [number, number] },
   ];
 
-  // Helper to detect closest ward from geographic coordinates
+  // Fetch live Navsari wards GeoJSON from backend so Admin boundary changes apply automatically
+  useEffect(() => {
+    api.getWardsGeoJson()
+      .then((res: any) => {
+        if (res?.data?.type === 'FeatureCollection' && Array.isArray(res.data.features) && res.data.features.length > 0) {
+          setWardsGeoJson(res.data);
+        }
+      })
+      .catch(() => {});
+  }, []);
+
+  const NAVSARI_WARDS_LIST = React.useMemo(() => {
+    const features = wardsGeoJson?.features || [];
+    if (features.length === 0) return FALLBACK_NAVSARI_WARDS;
+    return features
+      .map((f: any) => {
+        const wn = Number(f.properties?.ward_number || 0);
+        const wName = f.properties?.ward_name || `Ward ${wn}`;
+        const ring = f.geometry?.type === 'Polygon' ? f.geometry.coordinates?.[0] : [];
+        const centroid = ring && ring.length > 0 ? getPolygonCentroid(ring) : (FALLBACK_NAVSARI_WARDS.find(w => w.number === wn)?.center || MAP_CONFIG.center);
+        return {
+          number: wn,
+          name: `Ward ${wn} - ${wName}`,
+          center: centroid,
+          ring
+        };
+      })
+      .filter((w: any) => w.number > 0)
+      .sort((a: any, b: any) => a.number - b.number);
+  }, [wardsGeoJson]);
+
+  // Helper to detect ward from coordinates: point-in-polygon first, then closest ward centroid
   const detectWardFromCoordinates = (lat: number, lng: number): number => {
+    const features = wardsGeoJson?.features || [];
+    for (const f of features) {
+      const ring = (f.geometry as any)?.type === 'Polygon' ? (f.geometry as any).coordinates?.[0] : null;
+      const wn = Number((f.properties as any)?.ward_number || 0);
+      if (wn > 0 && Array.isArray(ring) && ring.length >= 3 && isPointInPolygon([lng, lat], ring)) {
+        return wn;
+      }
+    }
+
     let closestWard = 3;
     let minDistanceSq = Infinity;
     for (const ward of NAVSARI_WARDS_LIST) {
@@ -351,7 +435,12 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   const handleWardChange = (wardNum: number) => {
     setSelectedWardNumber(wardNum);
     setIsManualWardSelected(true);
-    // User requirement: Selecting ward does NOT change the map location; map coordinates stay strictly based on citizen's current location pin.
+    // Center Navsari map into the selected ward so complaints always store authentic Navsari ward coordinates
+    const targetWard = NAVSARI_WARDS_LIST.find(w => w.number === wardNum);
+    if (targetWard) {
+      setMapCenter(targetWard.center);
+      reverseGeocode(targetWard.center[0], targetWard.center[1]);
+    }
   };
 
   // 4. Real Speech-To-Text State
@@ -408,11 +497,25 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
   };
 
   const applyLocation = (lat: number, lng: number, isRealFix = true) => {
-    setMapCenter([lat, lng]);
-    if (!isManualWardSelected) {
-      const detected = detectWardFromCoordinates(lat, lng);
+    // Keep map anchored inside Navsari bounds even if citizen's live GPS is in another city (e.g. Ahmedabad)
+    if (!isInsideNavsariCity(lat, lng)) {
+      setIsOutsideNavsariGps(true);
+      const navFallback = isInsideNavsariCity(mapCenter[0], mapCenter[1]) ? mapCenter : MAP_CONFIG.center;
+      setMapCenter(navFallback);
+      const detected = detectWardFromCoordinates(navFallback[0], navFallback[1]);
       setSelectedWardNumber(detected);
+      setIsManualWardSelected(false);
+      reverseGeocode(navFallback[0], navFallback[1]);
+      setIsGpsLoading(false);
+      setGpsError(null);
+      return;
     }
+
+    setIsOutsideNavsariGps(false);
+    setMapCenter([lat, lng]);
+    const detected = detectWardFromCoordinates(lat, lng);
+    setSelectedWardNumber(detected);
+    setIsManualWardSelected(false);
     reverseGeocode(lat, lng);
     setIsGpsLoading(false);
     setGpsError(null);
@@ -464,20 +567,24 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     setIsGpsLoading(true);
     setGpsError(null);
 
-    // If we already have a real verified GPS fix from this session and not forced, preview it immediately
+    // If we already have a real verified Navsari GPS fix from this session and not forced, preview it immediately
     try {
       const cachedStr = sessionStorage.getItem('swachhsetu_live_gps');
       if (cachedStr && !forceRefresh) {
         const cached = JSON.parse(cachedStr);
-        if (cached.lat && cached.lng && cached.isRealGps && Date.now() - (cached.updatedAt || 0) < 300000) {
+        if (
+          cached.lat &&
+          cached.lng &&
+          cached.isRealGps &&
+          isInsideNavsariCity(cached.lat, cached.lng) &&
+          Date.now() - (cached.updatedAt || 0) < 300000
+        ) {
           setMapCenter([cached.lat, cached.lng]);
-          if (!isManualWardSelected) {
-            const detected = detectWardFromCoordinates(cached.lat, cached.lng);
-            setSelectedWardNumber(detected);
-          }
+          const detected = detectWardFromCoordinates(cached.lat, cached.lng);
+          setSelectedWardNumber(detected);
+          setIsManualWardSelected(false);
           reverseGeocode(cached.lat, cached.lng);
           setIsGpsLoading(false);
-          // Continue to query fresh live position in background
         }
       }
     } catch {
@@ -523,16 +630,26 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
     return () => {
       window.removeEventListener('swachhsetu-location-update', handleLocationUpdate);
     };
-  }, [isManualWardSelected]);
+  }, []);
 
-  // Handle map movement / center update
+  // Handle map movement / click: keep pin inside Navsari and ALWAYS auto-select corresponding Ward in dropdown
   const handleMapLocationChanged = (lat: number, lng: number) => {
-    setMapCenter([lat, lng]);
-    if (!isManualWardSelected) {
-      const detected = detectWardFromCoordinates(lat, lng);
-      setSelectedWardNumber(detected);
-    }
-    reverseGeocode(lat, lng);
+    const [clampedLat, clampedLng] = clampToNavsariBounds(lat, lng);
+    setMapCenter([clampedLat, clampedLng]);
+    const detected = detectWardFromCoordinates(clampedLat, clampedLng);
+    setSelectedWardNumber(detected);
+    setIsManualWardSelected(false);
+    reverseGeocode(clampedLat, clampedLng);
+
+    // Also sync with backend ward boundary lookup if custom wards exist
+    api.validateLocation(clampedLat, clampedLng)
+      .then((res: any) => {
+        const serverWardNum = Number(res?.data?.ward_number || 0);
+        if (serverWardNum > 0) {
+          setSelectedWardNumber(serverWardNum);
+        }
+      })
+      .catch(() => {});
   };
 
   // Live Description Input Handler with Instant Abuse Detection
@@ -1706,8 +1823,8 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                 </div>
                 <p className="text-[11px] text-[#64748b] font-medium mt-0.5">
                   {isManualWardSelected
-                    ? 'Manually selected. Map pin remains fixed at your current GPS location.'
-                    : 'Auto-detected from your map pin. You can manually change the ward anytime.'}
+                    ? 'Ward selected from dropdown (map centered inside this ward).'
+                    : 'Auto-selected from your Navsari map pin. Tap or drag anywhere on the map to change.'}
                 </p>
               </div>
 
@@ -1740,6 +1857,25 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
               </div>
             </div>
 
+            {/* Outside Navsari GPS Notice */}
+            {isOutsideNavsariGps && (
+              <div className="p-3 rounded-2xl bg-teal-50 border border-teal-200 text-xs font-bold text-[#095c54] flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2">
+                  <MapPin className="w-4 h-4 shrink-0 mt-0.5 text-[#095c54]" />
+                  <span>
+                    Your live GPS is outside Navsari limits. The map is anchored to Navsari — tap or drag anywhere on the map to pin the Navsari issue location (Ward updates automatically).
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleMapLocationChanged(MAP_CONFIG.center[0], MAP_CONFIG.center[1])}
+                  className="px-2.5 py-1 rounded-xl bg-white border border-teal-300 text-[11px] font-black text-[#095c54] hover:bg-teal-100 shrink-0"
+                >
+                  Center Navsari
+                </button>
+              </div>
+            )}
+
             {/* GPS Notification if Location is Disabled */}
             {gpsError && (
               <div className="p-3 rounded-2xl bg-[#fef3c7] border border-[#fde68a] text-xs font-bold text-[#92400e] flex items-start justify-between gap-2">
@@ -1757,13 +1893,17 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
               </div>
             )}
 
-            {/* Interactive Uber/Rapido Map with Center Target Pin */}
-            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-60 sm:h-64 bg-slate-100">
+            {/* Interactive Navsari Map with Center Target Pin & Ward Polygons */}
+            <div className="relative rounded-2xl overflow-hidden border border-[#b8e0d7] shadow-md h-64 sm:h-72 bg-slate-100">
               <MapContainer
                 center={mapCenter}
-                zoom={16}
-                minZoom={4}
+                zoom={15}
+                minZoom={12}
                 maxZoom={19}
+                maxBounds={[
+                  [20.84, 72.83],
+                  [21.03, 73.04]
+                ]}
                 scrollWheelZoom={true}
                 style={{ height: '100%', width: '100%', zIndex: 10 }}
               >
@@ -1777,6 +1917,35 @@ export const ReportIssuePage: React.FC<ReportIssuePageProps> = ({
                   subdomains={MAP_CONFIG.tileProvider.subdomains}
                   maxZoom={19}
                 />
+
+                {/* Render Live Navsari Ward Polygons */}
+                {wardsGeoJson && wardsGeoJson.features?.length > 0 && (
+                  <GeoJSON
+                    key={`report-wards-${selectedWardNumber}-${wardsGeoJson.features.length}`}
+                    data={wardsGeoJson as any}
+                    style={(feature: any) => {
+                      const wn = Number(feature?.properties?.ward_number || 0);
+                      const isSel = wn === selectedWardNumber;
+                      return {
+                        color: isSel ? '#095c54' : '#64748b',
+                        weight: isSel ? 2.5 : 1,
+                        dashArray: isSel ? undefined : '4 4',
+                        fillColor: isSel ? '#10b981' : '#94a3b8',
+                        fillOpacity: isSel ? 0.14 : 0.03
+                      };
+                    }}
+                    onEachFeature={(feature: any, layer: any) => {
+                      const wn = feature?.properties?.ward_number;
+                      const wName = feature?.properties?.ward_name;
+                      if (wn) {
+                        layer.bindTooltip(`Ward ${wn}${wName ? ` · ${wName}` : ''}`, {
+                          sticky: true,
+                          direction: 'top'
+                        });
+                      }
+                    }}
+                  />
+                )}
               </MapContainer>
 
               {/* Fixed Uber-Style Center Pin with Pulse */}

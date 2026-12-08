@@ -30,6 +30,7 @@ import {
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { DriveInspectView } from './DriveInspectView.js';
 import { TablePagination } from '../common/TablePagination.js';
 
@@ -448,6 +449,11 @@ export const WardCommunityActivities: React.FC<WardCommunityActivitiesProps> = (
     fetchDrives();
     fetchOrganizations();
   }, [wardNumber]);
+
+  useRealtimeRefresh(['drives', 'approvals', 'communities', 'certificates'], () => {
+    fetchDrives();
+    fetchOrganizations();
+  });
 
   const openEditOrg = (org: any) => {
     setEditingOrg(org);

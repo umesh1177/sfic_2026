@@ -108,9 +108,6 @@ export const ChronicHotspotsMapView: React.FC<ChronicHotspotsMapViewProps> = ({
                 ({filteredHotspots.length} recurring spots in Ward {wardNumber})
               </span>
             </h3>
-            <p className="text-xs text-slate-500 font-medium">
-              Hover on circles to view category details, incident counts & reopen rate. Different circle colors indicate distinct complaint types.
-            </p>
           </div>
 
           <div className="flex items-center gap-1.5 text-xs">
