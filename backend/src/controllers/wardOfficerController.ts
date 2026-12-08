@@ -574,6 +574,8 @@ export class WardOfficerController {
         priority,
         progress_status,
         date_range,
+        start_date,
+        end_date,
         location,
         assignment,
         additional_flags,
@@ -586,7 +588,25 @@ export class WardOfficerController {
       } = req.query as any;
 
       // Base complaints: merge PostgreSQL live complaints with in-memory store so Ward Officer & Citizen stay 100% synced
-      const dbComplaints = await DbRepository.getComplaints({}).catch(() => []);
+      const [dbComplaints, dbAssignments] = await Promise.all([
+        DbRepository.getComplaints({}).catch(() => []),
+        isDbConnected()
+          ? pool
+              .query('SELECT id, complaint_id, complaint_number, task_code, team_id, team_name FROM work_assignments ORDER BY created_at DESC')
+              .then(r => r.rows || [])
+              .catch(() => [])
+          : Promise.resolve([])
+      ]);
+
+      const assignmentByComplaint = new Map<string, any>();
+      for (const wa of [...(store.workAssignments || []), ...dbAssignments]) {
+        if (wa.complaint_id && !assignmentByComplaint.has(String(wa.complaint_id))) {
+          assignmentByComplaint.set(String(wa.complaint_id), wa);
+        }
+        if (wa.complaint_number && !assignmentByComplaint.has(String(wa.complaint_number))) {
+          assignmentByComplaint.set(String(wa.complaint_number), wa);
+        }
+      }
       const mergedMap = new Map<string, any>();
       for (const sc of (store.complaints || [])) {
         mergedMap.set(sc.id, sc);
@@ -655,6 +675,11 @@ export class WardOfficerController {
           progressStatus = 'Overdue Work';
         }
 
+        const mappedAssignment = assignmentByComplaint.get(String(c.id)) || assignmentByComplaint.get(String(c.complaint_number));
+        const resolvedTeamName = latestAttempt
+          ? `${(latestAttempt as any).team_name || (c as any).assigned_team_name || mappedAssignment?.team_name || 'Assigned Squad'} (${latestAttempt.team_leader_name})`
+          : ((c as any).assigned_team_name || mappedAssignment?.team_name || 'Unassigned');
+
         return {
           id: c.id,
           complaint_number: c.complaint_number || 'NMC-2026-10021',
@@ -667,11 +692,11 @@ export class WardOfficerController {
           location: c.location,
           priority: c.priority || 'medium',
           status: c.status,
-          assigned_team_name: latestAttempt
-            ? `${(latestAttempt as any).team_name || (c as any).assigned_team_name || 'Assigned Squad'} (${latestAttempt.team_leader_name})`
-            : ((c as any).assigned_team_name || 'Unassigned'),
+          assigned_team_name: resolvedTeamName,
+          team_id: (latestAttempt as any)?.team_id || (c as any).team_id || mappedAssignment?.team_id || null,
+          current_task_code: latestAttempt?.task_code || (c as any).current_task_code || mappedAssignment?.task_code || null,
           temporary_team_leader_name: latestAttempt?.team_leader_name || (c as any).temporary_leader_name || (c as any).temporary_team_leader_name || null,
-          assignment_id: latestAttempt?.assignment_id || null,
+          assignment_id: latestAttempt?.assignment_id || mappedAssignment?.id || null,
           assignment_date: latestAttempt?.assigned_date || c.reviewed_at,
           last_activity_date: c.updated_at || c.submitted_at,
           sla_deadline: slaDeadline,
@@ -748,8 +773,23 @@ export class WardOfficerController {
           c.citizen_name.toLowerCase().includes(q) ||
           c.description.toLowerCase().includes(q) ||
           c.location?.address.toLowerCase().includes(q) ||
+          (c.assigned_team_name && c.assigned_team_name.toLowerCase().includes(q)) ||
           (c.temporary_team_leader_name && c.temporary_team_leader_name.toLowerCase().includes(q))
         );
+      }
+
+      // Filter: Start Date / End Date range
+      if (start_date) {
+        const startMs = new Date(`${start_date}T00:00:00`).getTime();
+        if (!isNaN(startMs)) {
+          enriched = enriched.filter(c => new Date(c.submitted_at || 0).getTime() >= startMs);
+        }
+      }
+      if (end_date) {
+        const endMs = new Date(`${end_date}T23:59:59.999`).getTime();
+        if (!isNaN(endMs)) {
+          enriched = enriched.filter(c => new Date(c.submitted_at || 0).getTime() <= endMs);
+        }
       }
 
       // Sorting (Newest submitted complaints always appear first by default)
@@ -1573,7 +1613,7 @@ export class WardOfficerController {
   // =========================================================================
   public static async getHotspots(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
-      const { category, frequency } = req.query as any;
+      const { category, frequency, status, start_date, end_date } = req.query as any;
 
       // Strict Ward Scoping: only the officer's assigned ward(s)
       const officerWards = WardOfficerController.resolveOfficerWards(req);
@@ -1584,8 +1624,29 @@ export class WardOfficerController {
       for (const dc of dbComplaints) mergedMap.set(dc.id, dc);
       const allComplaints = Array.from(mergedMap.values());
 
-      const relevantComplaints = allComplaints.filter(c => officerWards.includes(Number(c.location?.ward_number || 3)));
+      let relevantComplaints = allComplaints.filter(c => officerWards.includes(Number(c.location?.ward_number || 3)));
       const targetWardNum: number = officerWards[0] || 3;
+
+      if (status && status !== 'all') {
+        relevantComplaints = relevantComplaints.filter(c => String(c.status || '').toLowerCase() === String(status).toLowerCase());
+      }
+      if (category && category !== 'all') {
+        relevantComplaints = relevantComplaints.filter(
+          c => c.category_id === category || String(c.category_name || '').toLowerCase().includes(String(category).toLowerCase())
+        );
+      }
+      if (start_date) {
+        const startMs = new Date(`${start_date}T00:00:00`).getTime();
+        if (!isNaN(startMs)) {
+          relevantComplaints = relevantComplaints.filter(c => new Date(c.submitted_at || (c as any).created_at || 0).getTime() >= startMs);
+        }
+      }
+      if (end_date) {
+        const endMs = new Date(`${end_date}T23:59:59.999`).getTime();
+        if (!isNaN(endMs)) {
+          relevantComplaints = relevantComplaints.filter(c => new Date(c.submitted_at || (c as any).created_at || 0).getTime() <= endMs);
+        }
+      }
 
       // Dynamic Clustering by proximity (~0.003 deg ~ 300m) or landmark/locality
       interface ComplaintCluster {
@@ -1698,8 +1759,14 @@ export class WardOfficerController {
         };
       });
 
-      // Filter seedHotspots strictly to officer's assigned ward(s)
-      const relevantSeed = (seedHotspots || []).filter(h => officerWards.includes(h.ward_number));
+      const hasStrictFilter = Boolean(
+        (status && status !== 'all') ||
+        start_date ||
+        end_date
+      );
+
+      // Filter seedHotspots strictly to officer's assigned ward(s) (skip seed hotspots when strict status/date filter is applied)
+      const relevantSeed = hasStrictFilter ? [] : (seedHotspots || []).filter(h => officerWards.includes(h.ward_number));
 
       // Combine dynamic citizen-submitted hotspots first, followed by non-overlapping seed hotspots
       let combined = [...dynamicHotspots];
