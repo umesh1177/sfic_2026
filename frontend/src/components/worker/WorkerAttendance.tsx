@@ -15,6 +15,7 @@ import {
 import { WorkAssignment, WorkerAttendance as AttendanceType, WorkerProfile } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 interface WorkerAttendanceProps {
   assignments: WorkAssignment[];
@@ -91,6 +92,10 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
     fetchLiveLocation();
     loadAttendanceHistory();
   }, []);
+
+  useRealtimeRefresh(['attendance', 'assignments', 'workers', 'teams'], () => {
+    loadAttendanceHistory();
+  });
 
   const handleMarkAttendance = async () => {
     if (!selectedTaskId) {

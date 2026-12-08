@@ -85,7 +85,7 @@ export const WorkerDashboard: React.FC<WorkerDashboardProps> = ({
     loadWorkerData();
   }, []);
 
-  useRealtimeRefresh(['assignments', 'workers', 'teams', 'complaints'], () => {
+  useRealtimeRefresh(['assignments', 'workers', 'teams', 'complaints', 'evidence', 'attendance'], () => {
     loadWorkerData();
   });
 

@@ -176,8 +176,11 @@ export const App: React.FC = () => {
     setComplaintsRefreshTrigger(Date.now());
   };
 
-  useRealtimeRefresh(['complaints', 'drives', 'notifications', 'certificates'], () => {
+  useRealtimeRefresh(['complaints', 'drives', 'notifications', 'certificates', 'posts', 'communities', 'feedback', 'problems'], (evt) => {
     api.getDashboard().then(res => setDashboardData(res.data)).catch(() => {});
+    if (evt.channels?.some(c => c === 'complaints' || c === 'feedback' || c === 'all')) {
+      setComplaintsRefreshTrigger(Date.now());
+    }
     if (localStorage.getItem('clean_navsari_token')) {
       api.getNotifications().then(res => setNotifications(res.data)).catch(() => {});
     }

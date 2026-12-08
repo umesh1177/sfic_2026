@@ -13,6 +13,11 @@ export type RealtimeChannel =
   | 'approvals'
   | 'certificates'
   | 'communities'
+  | 'posts'
+  | 'feedback'
+  | 'evidence'
+  | 'attendance'
+  | 'support'
   | 'notifications'
   | 'analytics'
   | 'admin'
@@ -27,7 +32,7 @@ export interface RealtimeEventPayload {
   timestamp: string;
 }
 
-const WS_MAGIC_GUID = '258EAFA5-E914-47D6-95CA-C5AB0DC85B11';
+const WS_MAGIC_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 
 function encodeWsFrame(opcode: number, payload: Buffer): Buffer {
   const len = payload.length;
@@ -263,11 +268,39 @@ export class RealtimeService {
       channels.add('complaints');
       channels.add('analytics');
       channels.add('notifications');
+      if (p.includes('/feedback') || p.includes('/citizen-feedback')) {
+        channels.add('feedback');
+      }
+      if (
+        p.includes('/assign') ||
+        p.includes('/verify-evidence') ||
+        p.includes('/reject-evidence') ||
+        p.includes('/add-evidence') ||
+        p.includes('/verify-complete') ||
+        p.includes('/reopen') ||
+        p.includes('/add-worker') ||
+        p.includes('/remove-worker') ||
+        p.includes('/geofence-override')
+      ) {
+        channels.add('assignments');
+        channels.add('workers');
+        channels.add('teams');
+        channels.add('evidence');
+        channels.add('attendance');
+      }
+    }
+    if (p.includes('/support/')) {
+      channels.add('support');
+      channels.add('feedback');
+      channels.add('notifications');
     }
     if (p.includes('/assignments') || p.includes('/worker/')) {
       channels.add('assignments');
       channels.add('workers');
+      channels.add('teams');
       channels.add('complaints');
+      channels.add('evidence');
+      channels.add('attendance');
       channels.add('analytics');
       channels.add('notifications');
     }
@@ -275,24 +308,32 @@ export class RealtimeService {
       channels.add('teams');
       channels.add('workers');
       channels.add('assignments');
+      channels.add('attendance');
     }
     if (p.includes('/workers')) {
       channels.add('workers');
       channels.add('teams');
+      channels.add('attendance');
       channels.add('admin');
     }
     if (
       p.includes('/drives') ||
       p.includes('/organization-drives') ||
-      p.includes('/community-head/activities') ||
-      p.includes('/community-head/evidence') ||
-      p.includes('/community-head/questions') ||
-      p.includes('/community-head/announcements')
+      p.includes('/community-head/') ||
+      p.includes('/community/activities') ||
+      p.includes('/community/registrations') ||
+      p.includes('/community/questions') ||
+      p.includes('/activities/')
     ) {
       channels.add('drives');
       channels.add('approvals');
+      channels.add('communities');
+      channels.add('evidence');
       channels.add('notifications');
       channels.add('analytics');
+      if (p.includes('/publish-completion')) {
+        channels.add('posts');
+      }
     }
     if (p.includes('/approvals') || p.includes('/auth/register-community')) {
       channels.add('approvals');
@@ -300,7 +341,7 @@ export class RealtimeService {
       channels.add('communities');
       channels.add('notifications');
     }
-    if (p.includes('/community-problems') || p.includes('/problem-proposals')) {
+    if (p.includes('/community-problems') || p.includes('/ward-problems') || p.includes('/problem-proposals')) {
       channels.add('problems');
       channels.add('approvals');
       channels.add('drives');
@@ -313,6 +354,7 @@ export class RealtimeService {
     }
     if (p.includes('/communities') || p.includes('/recognition-posts') || p.includes('/challenges')) {
       channels.add('communities');
+      channels.add('posts');
       channels.add('notifications');
     }
     if (p.includes('/notifications')) {
@@ -320,6 +362,13 @@ export class RealtimeService {
     }
     if (p.includes('/ai-analytics')) {
       channels.add('analytics');
+      if (p.includes('/quick-action')) {
+        channels.add('problems');
+        channels.add('posts');
+        channels.add('communities');
+        channels.add('assignments');
+        channels.add('notifications');
+      }
     }
     if (p.includes('/admin/')) {
       channels.add('admin');

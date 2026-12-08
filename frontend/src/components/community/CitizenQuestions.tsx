@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { ActivityQuestion, ActivityAiSuggestion, CommunityActivity } from '../../types/index.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 interface CitizenQuestionsProps {
   activities: CommunityActivity[];
@@ -60,6 +61,10 @@ export const CitizenQuestions: React.FC<CitizenQuestionsProps> = ({ activities }
   useEffect(() => {
     loadQuestions();
   }, []);
+
+  useRealtimeRefresh(['drives', 'communities', 'notifications'], () => {
+    loadQuestions();
+  });
 
   const handleSelectQuestion = (q: ActivityQuestion) => {
     setSelectedQuestion(q);

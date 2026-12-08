@@ -210,6 +210,7 @@ exports.apiRouter.post('/ward/workers', softAuthenticate, wardOfficerController_
 exports.apiRouter.put('/ward/workers/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.updateWorker);
 exports.apiRouter.delete('/ward/workers/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.deleteWorker);
 exports.apiRouter.get('/ward/teams', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getTeams);
+exports.apiRouter.get('/ward/teams/:id/performance', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getTeamPerformanceDetail);
 exports.apiRouter.post('/ward/teams', softAuthenticate, wardOfficerController_js_1.WardOfficerController.createTeam);
 exports.apiRouter.put('/ward/teams/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.updateTeam);
 exports.apiRouter.delete('/ward/teams/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.deleteTeam);

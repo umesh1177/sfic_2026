@@ -91,9 +91,12 @@ export const WardOverview: React.FC<WardOverviewProps> = ({
 
   useEffect(() => {
     fetchSummary();
+    const onFocus = () => fetchSummary(true);
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
   }, [wardNumber]);
 
-  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'approvals'], () => {
+  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'approvals', 'notifications'], () => {
     fetchSummary(true);
   });
 
@@ -238,7 +241,17 @@ export const WardOverview: React.FC<WardOverviewProps> = ({
           </p>
         </div>
 
-        <div className="flex items-center gap-2 self-start sm:self-auto">
+        <div className="flex items-center gap-2 self-start sm:self-auto flex-wrap">
+          <span
+            className={`text-xs font-black px-3 py-1.5 rounded-full border flex items-center gap-1.5 ${
+              reopenRequests.length > 0
+                ? 'bg-red-600 text-white border-red-600 animate-pulse'
+                : 'bg-slate-50 text-slate-600 border-slate-200'
+            }`}
+          >
+            <Flag className="w-3.5 h-3.5" />
+            <span>Reopen Requests: {reopenRequests.length}</span>
+          </span>
           <span className="text-xs font-bold text-emerald-800 bg-emerald-50 px-3 py-1.5 rounded-full border border-emerald-200 flex items-center gap-1.5">
             <span className="w-2 h-2 rounded-full bg-emerald-500 animate-pulse" />
             <span>{t.telemetry_online}</span>

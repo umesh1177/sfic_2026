@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { AppNotification, DriveCompletionCertificate } from '../../types/index.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { CompletionCertificateModal } from '../CompletionCertificateModal.js';
 
 interface CommunityNotificationsProps {
@@ -44,6 +45,10 @@ export const CommunityNotifications: React.FC<CommunityNotificationsProps> = ({ 
   useEffect(() => {
     loadNotifications();
   }, []);
+
+  useRealtimeRefresh(['notifications', 'drives', 'approvals', 'certificates', 'problems'], () => {
+    loadNotifications();
+  });
 
   const handleMarkAsRead = async (id: string) => {
     try {

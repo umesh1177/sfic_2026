@@ -561,6 +561,7 @@ export class ComplaintsController {
       }
 
       // Notify assigned Ward Officer(s) for this ward
+      await DbRepository.syncWardOfficersFromDb().catch(() => {});
       const wardNum = Number(result.complaint.location?.ward_number || 3);
       const matchingOfficers = (store.wardOfficers || []).filter(
         o => o.is_active !== false && Array.isArray(o.assigned_wards) && o.assigned_wards.map(Number).includes(wardNum)

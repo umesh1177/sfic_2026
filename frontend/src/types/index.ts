@@ -1309,6 +1309,24 @@ export interface WardWiseSeasonalResult {
   wards: WardWiseSeasonalItem[];
 }
 
+export interface PerformerAlgorithmParameter {
+  key: string;
+  label: string;
+  weight_pct: number;
+  raw_value_label: string;
+  normalized_score: number;
+  weighted_contribution: number;
+}
+
+export interface PerformerAlgorithmBreakdown {
+  formula_summary: string;
+  parameters: PerformerAlgorithmParameter[];
+  work_done_details: {
+    label: string;
+    value: string | number;
+  }[];
+}
+
 export interface WorkerPerformerSuggestion {
   worker_id: string;
   worker_code: string;
@@ -1322,10 +1340,15 @@ export interface WorkerPerformerSuggestion {
   avg_turnaround_hours: number;
   avg_truth_score_pct: number;
   attendance_days: number;
+  attendance_total?: number;
+  evidence_submitted?: number;
+  evidence_verified?: number;
+  citizen_avg_rating?: number;
   geofence_match_pct: number;
   composite_score: number;
   ai_accolade: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface CommunityPerformerSuggestion {
@@ -1334,12 +1357,16 @@ export interface CommunityPerformerSuggestion {
   head_name: string;
   ward_number: number;
   drives_completed: number;
+  drives_total?: number;
   total_volunteers_attended: number;
+  total_volunteers_registered?: number;
   ward_problems_resolved: number;
+  ward_problems_claimed?: number;
   avg_satisfaction_rating: number;
   composite_score: number;
   ai_accolade: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface CitizenPerformerSuggestion {
@@ -1347,10 +1374,14 @@ export interface CitizenPerformerSuggestion {
   alias_display: string;
   ward_number: number;
   events_attended_count: number;
+  events_present_count?: number;
   valid_complaints_count: number;
+  resolved_complaints_count?: number;
+  feedback_given_count?: number;
   composite_score: number;
   ai_badge: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface ChronicHotspotSuggestion {

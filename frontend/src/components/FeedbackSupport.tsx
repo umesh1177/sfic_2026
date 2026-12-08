@@ -12,6 +12,7 @@ import {
   Ticket
 } from 'lucide-react';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { SupportTicket } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 
@@ -51,6 +52,10 @@ export const FeedbackSupport: React.FC<FeedbackSupportProps> = ({ lang }) => {
   useEffect(() => {
     fetchTickets();
   }, []);
+
+  useRealtimeRefresh(['support', 'feedback', 'complaints', 'notifications'], () => {
+    fetchTickets();
+  });
 
   const handleCreateTicket = async (e: React.FormEvent) => {
     e.preventDefault();

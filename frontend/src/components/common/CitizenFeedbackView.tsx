@@ -22,6 +22,7 @@ import {
   Award
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { Language, translations } from '../../i18n/translations.js';
 import { TablePagination } from './TablePagination.js';
 
@@ -102,6 +103,10 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
   useEffect(() => {
     fetchFeedbackList();
   }, [selectedWard]);
+
+  useRealtimeRefresh(['feedback', 'complaints', 'analytics'], () => {
+    fetchFeedbackList();
+  });
 
   // Metric computations
   const totalCount = feedbacks.length;

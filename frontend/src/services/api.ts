@@ -1221,6 +1221,11 @@ class ApiService {
     return this.request<{ success: boolean; data: any[] }>(`/ward/teams${q}`);
   }
 
+  async getWardTeamPerformance(teamId: string, wardNumber?: number) {
+    const q = wardNumber ? `?ward_number=${wardNumber}` : '';
+    return this.request<{ success: boolean; data: any }>(`/ward/teams/${teamId}/performance${q}`);
+  }
+
   async createWardTeam(data: {
     team_name: string;
     worker_ids: string[];

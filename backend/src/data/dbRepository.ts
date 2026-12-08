@@ -730,7 +730,7 @@ export class DbRepository {
       try {
         const res = this.isValidUUID(id)
           ? await pool.query('SELECT * FROM complaints WHERE id = $1 OR complaint_number = $2', [id, id])
-          : await pool.query('SELECT * FROM complaints WHERE complaint_number = $1', [id]);
+          : await pool.query('SELECT * FROM complaints WHERE id::text = $1 OR complaint_number = $1', [id]);
         if (res.rows.length > 0) {
           const comp = this.mapComplaintRow(res.rows[0]);
           // Fetch activity logs
@@ -778,7 +778,7 @@ export class DbRepository {
     if (isDbConnected()) {
       try {
         const updateRes = await pool.query(
-          `UPDATE complaints SET reopen_request = $1::jsonb, updated_at = NOW() WHERE id = $2 OR complaint_number = $2 RETURNING *`,
+          `UPDATE complaints SET reopen_request = $1::jsonb, updated_at = NOW() WHERE id::text = $2 OR complaint_number = $2 RETURNING *`,
           [JSON.stringify(reopenRequest), id]
         );
         if (updateRes.rows.length > 0) {
@@ -835,7 +835,7 @@ export class DbRepository {
                  ELSE NULL
                END,
                updated_at = NOW()
-           WHERE id = $1 OR complaint_number = $1
+           WHERE id::text = $1 OR complaint_number = $1
            RETURNING *`,
           [id]
         );

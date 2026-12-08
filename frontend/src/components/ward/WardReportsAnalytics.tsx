@@ -12,6 +12,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { TablePagination } from '../common/TablePagination.js';
 
 export const WardReportsAnalytics: React.FC = () => {
@@ -36,6 +37,10 @@ export const WardReportsAnalytics: React.FC = () => {
   useEffect(() => {
     fetchReport();
   }, [reportType]);
+
+  useRealtimeRefresh(['complaints', 'workers', 'teams', 'drives', 'assignments', 'analytics'], () => {
+    fetchReport();
+  });
 
   const handleExportCsv = () => {
     if (!reportData) return;

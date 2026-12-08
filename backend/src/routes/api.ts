@@ -236,6 +236,7 @@ apiRouter.put('/ward/workers/:id', softAuthenticate, WardOfficerController.updat
 apiRouter.delete('/ward/workers/:id', softAuthenticate, WardOfficerController.deleteWorker);
 
 apiRouter.get('/ward/teams', softAuthenticate, WardOfficerController.getTeams);
+apiRouter.get('/ward/teams/:id/performance', softAuthenticate, WardOfficerController.getTeamPerformanceDetail);
 apiRouter.post('/ward/teams', softAuthenticate, WardOfficerController.createTeam);
 apiRouter.put('/ward/teams/:id', softAuthenticate, WardOfficerController.updateTeam);
 apiRouter.delete('/ward/teams/:id', softAuthenticate, WardOfficerController.deleteTeam);

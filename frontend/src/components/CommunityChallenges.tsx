@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { Trophy, Users, CheckCircle2, Flame, ArrowRight, ShieldCheck } from 'lucide-react';
 import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 import { Challenge } from '../types/index.js';
 import { Language, translations } from '../i18n/translations.js';
 
@@ -30,6 +31,10 @@ export const CommunityChallenges: React.FC<CommunityChallengesProps> = ({ lang }
   useEffect(() => {
     fetchChallenges();
   }, []);
+
+  useRealtimeRefresh(['communities', 'posts', 'drives', 'complaints'], () => {
+    fetchChallenges();
+  });
 
   const handleJoin = async (id: string) => {
     try {

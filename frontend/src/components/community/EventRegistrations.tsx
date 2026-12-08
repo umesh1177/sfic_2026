@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import { CommunityActivity, ActivityRegistration } from '../../types/index.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { TablePagination } from '../common/TablePagination.js';
 
 interface EventRegistrationsProps {
@@ -66,6 +67,12 @@ export const EventRegistrations: React.FC<EventRegistrationsProps> = ({
       loadRegistrations(currentActivityId);
     }
   }, [currentActivityId]);
+
+  useRealtimeRefresh(['drives', 'approvals', 'communities'], () => {
+    if (currentActivityId) {
+      loadRegistrations(currentActivityId);
+    }
+  });
 
   const handleAttendanceChange = async (
     regId: string,

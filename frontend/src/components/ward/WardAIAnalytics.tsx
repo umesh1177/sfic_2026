@@ -41,7 +41,8 @@ import {
   WorkerPerformerSuggestion,
   CommunityPerformerSuggestion,
   CitizenPerformerSuggestion,
-  ChronicHotspotSuggestion
+  ChronicHotspotSuggestion,
+  PerformerAlgorithmBreakdown
 } from '../../types/index.js';
 import { ComplaintsTrendView } from './ComplaintsTrendView.js';
 import { ChronicHotspotsMapView } from './ChronicHotspotsMapView.js';
@@ -70,6 +71,18 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
 
   // Model Transparency Modal
   const [showHowItWorksModal, setShowHowItWorksModal] = useState<boolean>(false);
+
+  // Selected Performer for "View Analytics" modal (real DB work done + algorithm breakdown)
+  const [selectedPerformerAnalytics, setSelectedPerformerAnalytics] = useState<{
+    name: string;
+    subtitle: string;
+    rank: number;
+    wardNumber: number;
+    compositeScore: number;
+    badge: string;
+    summary: string;
+    breakdown?: PerformerAlgorithmBreakdown;
+  } | null>(null);
 
   // State data
   const [loading, setLoading] = useState<boolean>(true);
@@ -477,266 +490,412 @@ export const WardAIAnalytics: React.FC<WardAIAnalyticsProps> = ({ wardNumber }) 
           </div>
 
           {/* Workers Grid */}
+          {/* Workers Compact List View */}
           {performerCohort === 'workers' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {performersData.top_workers.map((w, idx) => (
-                <div
-                  key={w.worker_id}
-                  className="bg-white rounded-2xl border border-[#e2e8f0] hover:border-emerald-300 shadow-2xs hover:shadow-md transition p-4 sm:p-5 space-y-3.5 flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    {/* Header */}
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="relative shrink-0">
-                          <img
-                            src={w.avatar_url || 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=256&q=80'}
-                            alt={w.full_name}
-                            className="w-11 h-11 rounded-xl object-cover border border-slate-200"
-                          />
-                          <span className={`absolute -top-1.5 -left-1.5 w-5 h-5 rounded-full text-white font-black text-[10px] flex items-center justify-center shadow-xs ${
-                            idx === 0 ? 'bg-amber-500 ring-2 ring-amber-200' : idx === 1 ? 'bg-slate-400 ring-2 ring-slate-200' : 'bg-amber-700 ring-2 ring-amber-300'
-                          }`}>
-                            #{idx + 1}
+            <div className="bg-white rounded-2xl border border-[#e2e8f0] divide-y divide-slate-100 overflow-hidden shadow-2xs">
+              {performersData.top_workers.length === 0 ? (
+                <div className="p-8 text-center text-xs font-semibold text-slate-500">
+                  No field workers found in Ward {wardNumber} database records.
+                </div>
+              ) : (
+                performersData.top_workers.map((w, idx) => (
+                  <div
+                    key={w.worker_id}
+                    className="p-3.5 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-xl text-white font-black text-xs flex items-center justify-center shrink-0 ${
+                          idx === 0 ? 'bg-amber-500' : idx === 1 ? 'bg-slate-500' : 'bg-[#095c54]'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <img
+                        src={w.avatar_url || 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=256&q=80'}
+                        alt={w.full_name}
+                        className="w-10 h-10 rounded-xl object-cover border border-slate-200 shrink-0"
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-extrabold text-slate-900 truncate">{w.full_name}</h3>
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 border border-amber-200 text-amber-900 text-[10px] font-black">
+                            {w.ai_accolade}
                           </span>
                         </div>
-                        <div className="min-w-0">
-                          <h3 className="text-sm font-extrabold text-slate-900 leading-snug truncate">
-                            {w.full_name}
-                          </h3>
-                          <p className="text-[11px] text-slate-500 font-medium truncate">
-                            {w.designation} · {w.worker_code}
-                          </p>
+                        <p className="text-[11px] text-slate-500 font-medium truncate">
+                          {w.designation} · {w.worker_code} · Ward {w.ward_number}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 sm:gap-4 shrink-0">
+                      <div className="flex items-center gap-3 text-xs">
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Tasks: <span className="font-black">{w.tasks_completed}/{w.tasks_assigned}</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Evidence: <span className="font-black text-emerald-700">{w.avg_truth_score_pct}%</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          GPS Check-in: <span className="font-black text-teal-700">{w.geofence_match_pct}%</span>
+                        </div>
+                        <div className="px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#095c54] font-black">
+                          Score: {w.composite_score}/100
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
-                        <span className="text-xl font-black text-[#095c54]">
-                          {w.composite_score}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-bold block uppercase leading-none">Score</span>
-                      </div>
-                    </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedPerformerAnalytics({
+                              name: w.full_name,
+                              subtitle: `${w.designation} · ${w.worker_code}`,
+                              rank: idx + 1,
+                              wardNumber: w.ward_number,
+                              compositeScore: w.composite_score,
+                              badge: w.ai_accolade,
+                              summary: w.ai_reason,
+                              breakdown: w.algorithm_breakdown
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-[#095c54] hover:text-[#095c54] text-slate-700 font-black text-xs transition flex items-center gap-1.5"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>View Analytics</span>
+                        </button>
 
-                    {/* Accolade Pill */}
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 border border-amber-200 text-amber-900 text-xs font-bold">
-                      <Sparkles className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                      <span className="truncate">{w.ai_accolade}</span>
-                    </div>
-
-                    {/* Clean 4-Metric Grid */}
-                    <div className="grid grid-cols-4 gap-1.5 text-center p-2.5 rounded-xl bg-slate-50 border border-slate-200">
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Tasks</span>
-                        <span className="font-extrabold text-slate-800 text-xs">{w.tasks_completed} Done</span>
+                        <button
+                          onClick={() =>
+                            handlePublishPerformerRecognition(
+                              w.full_name,
+                              w.designation,
+                              w.ai_accolade,
+                              `${w.tasks_completed}/${w.tasks_assigned} Tasks · ${w.avg_turnaround_hours}h avg`,
+                              w.ai_reason
+                            )
+                          }
+                          disabled={actionLoadingId === `recog-${w.full_name}`}
+                          className="px-3 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          <span>{actionLoadingId === `recog-${w.full_name}` ? 'Publishing...' : 'Recognize'}</span>
+                        </button>
                       </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Turnaround</span>
-                        <span className="font-extrabold text-[#095c54] text-xs">{w.avg_turnaround_hours}h</span>
-                      </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Truth Score</span>
-                        <span className="font-extrabold text-emerald-600 text-xs">{w.avg_truth_score_pct}%</span>
-                      </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Geofence</span>
-                        <span className="font-extrabold text-teal-600 text-xs">{w.geofence_match_pct}%</span>
-                      </div>
-                    </div>
-
-                    {/* Reasoning */}
-                    <div className="p-2.5 rounded-xl bg-slate-50 text-xs text-slate-600 leading-relaxed font-medium">
-                      {w.ai_reason}
                     </div>
                   </div>
-
-                  {/* Recognition Broadcast Action */}
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400 font-medium">
-                      Attendance: <strong>{w.attendance_days} days logged</strong>
-                    </span>
-
-                    <button
-                      onClick={() => handlePublishPerformerRecognition(
-                        w.full_name,
-                        w.designation,
-                        w.ai_accolade,
-                        `${w.tasks_completed} Tasks Resolved · ${w.avg_turnaround_hours}h avg`,
-                        w.ai_reason
-                      )}
-                      disabled={actionLoadingId === `recog-${w.full_name}`}
-                      className="px-3.5 py-1.5 rounded-xl bg-amber-500 hover:bg-amber-600 text-slate-950 font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                    >
-                      <Trophy className="w-3.5 h-3.5" />
-                      <span>{actionLoadingId === `recog-${w.full_name}` ? 'Publishing...' : 'Recognize Worker'}</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           )}
 
-          {/* Communities Grid */}
+          {/* Communities Compact List View */}
           {performerCohort === 'communities' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {performersData.top_communities.map((c, idx) => (
-                <div
-                  key={c.community_id}
-                  className="bg-white rounded-2xl border border-[#e2e8f0] hover:border-emerald-300 shadow-2xs hover:shadow-md transition p-4 sm:p-5 space-y-3.5 flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <span className={`px-2 py-0.5 rounded-md text-white font-black text-[10px] ${
-                            idx === 0 ? 'bg-amber-500' : 'bg-slate-500'
-                          }`}>
-                            #{idx + 1} Community
+            <div className="bg-white rounded-2xl border border-[#e2e8f0] divide-y divide-slate-100 overflow-hidden shadow-2xs">
+              {performersData.top_communities.length === 0 ? (
+                <div className="p-8 text-center text-xs font-semibold text-slate-500">
+                  No approved partner communities found in Ward {wardNumber} database records.
+                </div>
+              ) : (
+                performersData.top_communities.map((c, idx) => (
+                  <div
+                    key={c.community_id}
+                    className="p-3.5 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span
+                        className={`w-7 h-7 rounded-xl text-white font-black text-xs flex items-center justify-center shrink-0 ${
+                          idx === 0 ? 'bg-amber-500' : 'bg-[#095c54]'
+                        }`}
+                      >
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-extrabold text-slate-900 truncate">{c.community_name}</h3>
+                          <span className="px-2 py-0.5 rounded-md bg-teal-50 border border-teal-200 text-[#095c54] text-[10px] font-black">
+                            {c.ai_accolade}
                           </span>
-                          <span className="text-[11px] font-bold text-slate-400">Ward {c.ward_number}</span>
                         </div>
-                        <h3 className="text-base font-extrabold text-slate-900 leading-snug">
-                          {c.community_name}
-                        </h3>
-                        <p className="text-xs text-slate-500 font-medium">
-                          Head: <strong className="text-slate-700">{c.head_name}</strong>
+                        <p className="text-[11px] text-slate-500 font-medium truncate">
+                          Head: <strong className="text-slate-700">{c.head_name}</strong> · Ward {c.ward_number}
                         </p>
                       </div>
-
-                      <div className="text-right shrink-0">
-                        <span className="text-xl font-black text-[#095c54]">
-                          {c.composite_score}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-bold block uppercase leading-none">Score</span>
-                      </div>
                     </div>
 
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-teal-50 border border-teal-200 text-[#095c54] text-xs font-bold">
-                      <Award className="w-3.5 h-3.5 shrink-0" />
-                      <span>{c.ai_accolade}</span>
-                    </div>
+                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 sm:gap-4 shrink-0">
+                      <div className="flex items-center gap-3 text-xs">
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Drives: <span className="font-black">{c.drives_completed}/{c.drives_total ?? c.drives_completed}</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Volunteers: <span className="font-black text-[#095c54]">{c.total_volunteers_attended}</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Solved: <span className="font-black text-emerald-700">{c.ward_problems_resolved}</span>
+                        </div>
+                        <div className="px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#095c54] font-black">
+                          Score: {c.composite_score}/100
+                        </div>
+                      </div>
 
-                    <div className="grid grid-cols-3 gap-2 text-center p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Drives</span>
-                        <span className="font-extrabold text-slate-800">{c.drives_completed} Completed</span>
-                      </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Volunteers</span>
-                        <span className="font-extrabold text-[#095c54]">{c.total_volunteers_attended} Total</span>
-                      </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Resolved</span>
-                        <span className="font-extrabold text-emerald-600">{c.ward_problems_resolved} Problems</span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedPerformerAnalytics({
+                              name: c.community_name,
+                              subtitle: `Head: ${c.head_name}`,
+                              rank: idx + 1,
+                              wardNumber: c.ward_number,
+                              compositeScore: c.composite_score,
+                              badge: c.ai_accolade,
+                              summary: c.ai_reason,
+                              breakdown: c.algorithm_breakdown
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-[#095c54] hover:text-[#095c54] text-slate-700 font-black text-xs transition flex items-center gap-1.5"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>View Analytics</span>
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            handlePublishPerformerRecognition(
+                              c.community_name,
+                              `Community Organization (Head: ${c.head_name})`,
+                              c.ai_accolade,
+                              `${c.drives_completed} Drives · ${c.total_volunteers_attended} Volunteers`,
+                              c.ai_reason
+                            )
+                          }
+                          disabled={actionLoadingId === `recog-${c.community_name}`}
+                          className="px-3 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          <span>{actionLoadingId === `recog-${c.community_name}` ? 'Publishing...' : 'Recognize'}</span>
+                        </button>
                       </div>
                     </div>
-
-                    <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                      {c.ai_reason}
-                    </p>
                   </div>
-
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400 font-medium">
-                      Rating: <strong>★ {c.avg_satisfaction_rating}/5.0</strong>
-                    </span>
-
-                    <button
-                      onClick={() => handlePublishPerformerRecognition(
-                        c.community_name,
-                        `Community Organization (Head: ${c.head_name})`,
-                        c.ai_accolade,
-                        `${c.drives_completed} Drives · ${c.total_volunteers_attended} Volunteers`,
-                        c.ai_reason
-                      )}
-                      disabled={actionLoadingId === `recog-${c.community_name}`}
-                      className="px-3.5 py-1.5 rounded-xl bg-teal-600 hover:bg-teal-700 text-white font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
-                    >
-                      <Trophy className="w-3.5 h-3.5" />
-                      <span>{actionLoadingId === `recog-${c.community_name}` ? 'Publishing...' : 'Recognize Community'}</span>
-                    </button>
-                  </div>
-                </div>
-              ))}
+                ))
+              )}
             </div>
           )}
 
-          {/* Citizens Grid */}
+          {/* Citizens Compact List View */}
           {performerCohort === 'citizens' && (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              {performersData.top_citizens.map((cit, idx) => (
-                <div
-                  key={cit.citizen_id}
-                  className="bg-white rounded-2xl border border-[#e2e8f0] hover:border-emerald-300 shadow-2xs hover:shadow-md transition p-4 sm:p-5 space-y-3.5 flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-1.5">
-                          <span className="px-2 py-0.5 rounded-md bg-purple-100 text-purple-800 font-black text-[10px]">
-                            Citizen #{idx + 1}
+            <div className="bg-white rounded-2xl border border-[#e2e8f0] divide-y divide-slate-100 overflow-hidden shadow-2xs">
+              {performersData.top_citizens.length === 0 ? (
+                <div className="p-8 text-center text-xs font-semibold text-slate-500">
+                  No citizen participation or reporting activity recorded yet in Ward {wardNumber}.
+                </div>
+              ) : (
+                performersData.top_citizens.map((cit, idx) => (
+                  <div
+                    key={cit.citizen_id}
+                    className="p-3.5 sm:px-5 sm:py-3.5 flex flex-col lg:flex-row lg:items-center justify-between gap-3 hover:bg-slate-50/70 transition"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-7 h-7 rounded-xl bg-purple-600 text-white font-black text-xs flex items-center justify-center shrink-0">
+                        #{idx + 1}
+                      </span>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <h3 className="text-sm font-extrabold text-slate-900 truncate">{cit.alias_display}</h3>
+                          <span className="px-2 py-0.5 rounded-md bg-purple-50 border border-purple-200 text-purple-900 text-[10px] font-black">
+                            {cit.ai_badge}
                           </span>
-                          <span className="text-[11px] font-bold text-slate-400">Ward {cit.ward_number}</span>
                         </div>
-                        <h3 className="text-base font-extrabold text-slate-900 leading-snug">
-                          {cit.alias_display}
-                        </h3>
-                        <p className="text-[11px] text-slate-500 font-medium">
-                          Civic Champion & Plogging Volunteer
+                        <p className="text-[11px] text-slate-500 font-medium truncate">
+                          Ward {cit.ward_number} · Verified Civic Steward
                         </p>
                       </div>
-
-                      <div className="text-right shrink-0">
-                        <span className="text-xl font-black text-[#095c54]">
-                          {cit.composite_score}
-                        </span>
-                        <span className="text-[10px] text-slate-400 font-bold block uppercase leading-none">Score</span>
-                      </div>
                     </div>
 
-                    <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-purple-50 border border-purple-200 text-purple-900 text-xs font-bold">
-                      <Sparkles className="w-3.5 h-3.5 text-purple-600 shrink-0" />
-                      <span>{cit.ai_badge}</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 text-center p-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs">
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Events Attended</span>
-                        <span className="font-extrabold text-slate-800">{cit.events_attended_count} Cleanliness Drives</span>
+                    <div className="flex flex-wrap items-center justify-between lg:justify-end gap-3 sm:gap-4 shrink-0">
+                      <div className="flex items-center gap-3 text-xs">
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Drives: <span className="font-black">{cit.events_attended_count}</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Reports: <span className="font-black text-[#095c54]">{cit.valid_complaints_count}</span>
+                        </div>
+                        <div className="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-bold">
+                          Feedback: <span className="font-black text-purple-700">{cit.feedback_given_count ?? 0}</span>
+                        </div>
+                        <div className="px-3 py-1 rounded-lg bg-emerald-50 border border-emerald-200 text-[#095c54] font-black">
+                          Score: {cit.composite_score}/100
+                        </div>
                       </div>
-                      <div>
-                        <span className="text-[9px] text-slate-400 font-bold block uppercase">Valid Reports</span>
-                        <span className="font-extrabold text-[#095c54]">{cit.valid_complaints_count} High-Truth Cases</span>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedPerformerAnalytics({
+                              name: cit.alias_display,
+                              subtitle: 'Privacy-Preserved Citizen Contributor',
+                              rank: idx + 1,
+                              wardNumber: cit.ward_number,
+                              compositeScore: cit.composite_score,
+                              badge: cit.ai_badge,
+                              summary: cit.ai_reason,
+                              breakdown: cit.algorithm_breakdown
+                            })
+                          }
+                          className="px-3 py-1.5 rounded-xl bg-white border border-slate-300 hover:border-[#095c54] hover:text-[#095c54] text-slate-700 font-black text-xs transition flex items-center gap-1.5"
+                        >
+                          <BarChart3 className="w-3.5 h-3.5" />
+                          <span>View Analytics</span>
+                        </button>
+
+                        <button
+                          onClick={() =>
+                            handlePublishPerformerRecognition(
+                              cit.alias_display,
+                              'Citizen Volunteer Hero',
+                              cit.ai_badge,
+                              `${cit.events_attended_count} Cleanliness Drives · ${cit.valid_complaints_count} Reports`,
+                              cit.ai_reason
+                            )
+                          }
+                          disabled={actionLoadingId === `recog-${cit.alias_display}`}
+                          className="px-3 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                        >
+                          <Trophy className="w-3.5 h-3.5" />
+                          <span>{actionLoadingId === `recog-${cit.alias_display}` ? 'Publishing...' : 'Award Badge'}</span>
+                        </button>
                       </div>
                     </div>
+                  </div>
+                ))
+              )}
+            </div>
+          )}
 
-                    <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                      {cit.ai_reason}
-                    </p>
+          {/* View Analytics Breakdown Modal (100% Dynamic Algorithm Parameters & Work Done) */}
+          {selectedPerformerAnalytics && (
+            <div className="fixed inset-0 z-[1000] bg-slate-900/50 backdrop-blur-xs flex items-center justify-center p-4">
+              <div className="bg-white rounded-3xl border border-slate-200 shadow-2xl max-w-2xl w-full max-h-[90vh] overflow-y-auto p-5 sm:p-6 space-y-5">
+                <div className="flex items-start justify-between gap-3 border-b border-slate-100 pb-4">
+                  <div>
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="px-2 py-0.5 rounded-md bg-amber-500 text-white text-[10px] font-black">
+                        Rank #{selectedPerformerAnalytics.rank}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-700 text-[10px] font-black">
+                        Ward {selectedPerformerAnalytics.wardNumber}
+                      </span>
+                      <span className="px-2 py-0.5 rounded-md bg-teal-50 text-[#095c54] text-[10px] font-black">
+                        {selectedPerformerAnalytics.badge}
+                      </span>
+                    </div>
+                    <h3 className="text-lg font-black text-slate-900 mt-1.5">
+                      {selectedPerformerAnalytics.name}
+                    </h3>
+                    <p className="text-xs text-slate-500 font-medium">{selectedPerformerAnalytics.subtitle}</p>
                   </div>
 
-                  <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
-                    <span className="text-[11px] text-slate-400 font-medium">
-                      Citizen Verified
-                    </span>
-
+                  <div className="flex items-center gap-3 shrink-0">
+                    <div className="text-right px-3 py-1.5 rounded-2xl bg-emerald-50 border border-emerald-200">
+                      <span className="text-2xl font-black text-[#095c54] leading-none block">
+                        {selectedPerformerAnalytics.compositeScore}
+                      </span>
+                      <span className="text-[10px] font-black text-emerald-700 uppercase">/ 100 Score</span>
+                    </div>
                     <button
-                      onClick={() => handlePublishPerformerRecognition(
-                        cit.alias_display,
-                        'Citizen Volunteer Hero',
-                        cit.ai_badge,
-                        `${cit.events_attended_count} Cleanliness Drives Attended`,
-                        cit.ai_reason
-                      )}
-                      disabled={actionLoadingId === `recog-${cit.alias_display}`}
-                      className="px-3.5 py-1.5 rounded-xl bg-purple-600 hover:bg-purple-700 text-white font-black text-xs transition shadow-xs flex items-center gap-1.5 active:scale-95 disabled:opacity-50"
+                      type="button"
+                      onClick={() => setSelectedPerformerAnalytics(null)}
+                      className="p-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600"
                     >
-                      <Trophy className="w-3.5 h-3.5" />
-                      <span>{actionLoadingId === `recog-${cit.alias_display}` ? 'Publishing...' : 'Award Badge'}</span>
+                      <X className="w-4 h-4" />
                     </button>
                   </div>
                 </div>
-              ))}
+
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-700 font-medium leading-relaxed">
+                  {selectedPerformerAnalytics.summary}
+                </div>
+
+                {/* Section 1: Actual Work Done */}
+                {selectedPerformerAnalytics.breakdown?.work_done_details && (
+                  <div className="space-y-2">
+                    <h4 className="text-xs font-black text-slate-500 uppercase tracking-wider">
+                      Recorded Work Done (Live PostgreSQL Metrics)
+                    </h4>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                      {selectedPerformerAnalytics.breakdown.work_done_details.map((item, i) => (
+                        <div
+                          key={i}
+                          className="p-3 rounded-xl bg-white border border-slate-200 flex items-center justify-between gap-2"
+                        >
+                          <span className="text-xs text-slate-600 font-semibold">{item.label}</span>
+                          <span className="text-xs font-black text-slate-900">{item.value}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Section 2: Algorithm Parameters & Weighted Calculation */}
+                {selectedPerformerAnalytics.breakdown && (
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h4 className="text-xs font-black text-slate-500 uppercase tracking-wider">
+                        Scoring Algorithm Parameters & Weightage
+                      </h4>
+                      <span className="text-[11px] font-mono text-[#095c54] bg-teal-50 px-2.5 py-1 rounded-lg border border-teal-200">
+                        {selectedPerformerAnalytics.breakdown.formula_summary}
+                      </span>
+                    </div>
+
+                    <div className="space-y-2.5">
+                      {selectedPerformerAnalytics.breakdown.parameters.map(param => (
+                        <div
+                          key={param.key}
+                          className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 space-y-2"
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                              <span className="text-xs font-black text-slate-900">{param.label}</span>
+                              <span className="px-2 py-0.5 rounded-md bg-slate-200 text-slate-700 text-[10px] font-black">
+                                Weight: {param.weight_pct}%
+                              </span>
+                            </div>
+                            <span className="text-xs font-black text-[#095c54]">
+                              +{param.weighted_contribution} pts ({param.normalized_score}/100)
+                            </span>
+                          </div>
+
+                          <div className="w-full h-2 rounded-full bg-slate-200 overflow-hidden">
+                            <div
+                              className="h-full rounded-full bg-[#095c54] transition-all"
+                              style={{ width: `${Math.min(100, Math.max(0, param.normalized_score))}%` }}
+                            />
+                          </div>
+
+                          <div className="text-[11px] text-slate-600 font-medium">
+                            Measured Input: <strong className="text-slate-800">{param.raw_value_label}</strong>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="pt-3 border-t border-slate-100 flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => setSelectedPerformerAnalytics(null)}
+                    className="px-4 py-2 rounded-xl bg-slate-900 text-white text-xs font-black hover:bg-slate-800 transition"
+                  >
+                    Close Analytics
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>

@@ -17,6 +17,7 @@ import {
 import { WorkAssignment, WorkEvidence, WorkerProfile } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 
 interface BeforeAfterEvidenceProps {
   assignments: WorkAssignment[];
@@ -68,6 +69,10 @@ export const BeforeAfterEvidence: React.FC<BeforeAfterEvidenceProps> = ({
   useEffect(() => {
     loadEvidence();
   }, [selectedTaskId]);
+
+  useRealtimeRefresh(['evidence', 'assignments', 'complaints'], () => {
+    loadEvidence();
+  });
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];

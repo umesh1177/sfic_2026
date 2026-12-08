@@ -1,62 +1,81 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import {
   Users,
   Crown,
   Plus,
-  Shield,
   CheckCircle2,
   MapPin,
-  Calendar,
   RefreshCw,
   X,
   UserCheck,
   Pencil,
   Trash2,
   Activity,
-  Award,
-  ChevronDown,
-  ChevronUp,
-  Clock,
-  Compass,
-  Info,
-  TrendingUp,
   BarChart3,
-  CheckSquare,
-  Zap,
-  Star,
-  Check,
-  Tags
+  Search,
+  Clock
 } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { useRealtimeRefresh } from '../../services/realtime.js';
 import { ActiveTeamsMap } from './ActiveTeamsMap.js';
+import { TeamPerformancePage } from './TeamPerformancePage.js';
 import { TablePagination } from '../common/TablePagination.js';
 
 interface TeamManagementViewProps {
   wardNumber?: number;
 }
 
-export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumber }) => {
-  const [activeSubTab, setActiveSubTab] = useState<'live' | 'analysis' | 'roster'>('live');
-  const [filterStatus, setFilterStatus] = useState<'all' | 'active' | 'inactive'>('active');
+function getDutyStatusStyle(dutyStatus?: string): { bg: string; dot: string; label: string } {
+  switch (dutyStatus) {
+    case 'currently_working':
+      return {
+        bg: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+        dot: 'bg-emerald-500',
+        label: 'Currently Working'
+      };
+    case 'off_duty_checked_out':
+      return {
+        bg: 'bg-orange-50 text-orange-800 border-orange-200',
+        dot: 'bg-orange-500',
+        label: 'Off Duty (All Checked Out)'
+      };
+    case 'assigned_pending':
+      return {
+        bg: 'bg-blue-50 text-blue-800 border-blue-200',
+        dot: 'bg-blue-500',
+        label: 'Assigned · Awaiting Check-In'
+      };
+    default:
+      return {
+        bg: 'bg-slate-100 text-slate-700 border-slate-200',
+        dot: 'bg-slate-400',
+        label: 'Off Duty / Standby'
+      };
+  }
+}
 
+export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumber }) => {
   const [workers, setWorkers] = useState<any[]>([]);
   const [teams, setTeams] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
   const [actionSuccess, setActionSuccess] = useState<string>('');
   const [actionError, setActionError] = useState<string>('');
 
+  // Performance detail view state (opens new sub-page when clicking "Performance")
+  const [selectedPerformanceTeamId, setSelectedPerformanceTeamId] = useState<string | null>(null);
+
+  // Filters & Search for Teams Table
+  const [dutyFilter, setDutyFilter] = useState<'all' | 'working' | 'assigned' | 'off_duty'>('all');
+  const [searchQuery, setSearchQuery] = useState<string>('');
+
   // Map Highlight State
   const [highlightedTeamId, setHighlightedTeamId] = useState<string | null>(null);
   const [highlightedCoords, setHighlightedCoords] = useState<[number, number] | null>(null);
 
-  // Collapsible attendance check-in logs
-  const [collapsedAttendance, setCollapsedAttendance] = useState<{ [teamId: string]: boolean }>({});
-
-  // Formed Units / Roster pagination
+  // Pagination
   const [teamsPage, setTeamsPage] = useState<number>(1);
   const [rosterPage, setRosterPage] = useState<number>(1);
-  const pageSize = 6;
+  const pageSize = 8;
 
   // Category specializations state for Create / Edit Team
   const [availableCategories, setAvailableCategories] = useState<string[]>([
@@ -105,7 +124,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
       if (Array.isArray(catsRes.data) && catsRes.data.length > 0) {
         const names = catsRes.data.map((c: any) => c.category_name || c.name).filter(Boolean);
         if (names.length > 0) {
-          setAvailableCategories(Array.from(new Set([...names, ...availableCategories])));
+          setAvailableCategories(prev => Array.from(new Set([...names, ...prev])));
         }
       }
 
@@ -124,22 +143,16 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
     fetchData();
   }, [wardNumber]);
 
-  useRealtimeRefresh(['teams', 'workers', 'assignments'], () => {
+  useRealtimeRefresh(['teams', 'workers', 'assignments', 'attendance', 'evidence', 'complaints', 'feedback'], () => {
     fetchData();
   });
-
-  const toggleAttendanceCollapse = (teamId: string) => {
-    setCollapsedAttendance(prev => ({
-      ...prev,
-      [teamId]: !prev[teamId]
-    }));
-  };
 
   const handleHighlightOnMap = (team: any) => {
     const loc = team.current_location;
     if (loc && loc.latitude && loc.longitude) {
       setHighlightedTeamId(team.id);
       setHighlightedCoords([Number(loc.latitude), Number(loc.longitude)]);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     }
   };
 
@@ -152,7 +165,9 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
     setEditSelectedCategories(
       Array.isArray(team.specialized_categories) && team.specialized_categories.length > 0
         ? [...team.specialized_categories]
-        : (team.work_type ? [team.work_type] : ['Open Garbage Dumping'])
+        : team.work_type
+        ? [team.work_type]
+        : ['Open Garbage Dumping']
     );
   };
 
@@ -170,7 +185,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
         specialized_categories: editSelectedCategories
       });
       if (res.data) {
-        setTeams(prev => prev.map(t => t.id === editingTeam.id ? { ...t, ...res.data } : t));
+        setTeams(prev => prev.map(t => (t.id === editingTeam.id ? { ...t, ...res.data } : t)));
       }
       setActionSuccess(res.message || 'Team updated successfully');
       setEditingTeam(null);
@@ -240,8 +255,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
         setTeams(prev => [res.data, ...prev]);
       }
       setActionSuccess(
-        res.message ||
-        `Team "${newTeamName}" created with temporary leader ${leader?.full_name || 'selected worker'}.`
+        res.message || `Team "${newTeamName}" created with temporary leader ${leader?.full_name || 'selected worker'}.`
       );
       setShowCreateTeamModal(false);
       setNewTeamName('');
@@ -254,46 +268,68 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
     }
   };
 
-  // Calculations for summary stats
-  const activeTeamsList = teams.filter(t => t.is_active || t.status === 'active');
-  const standbyTeamsList = teams.filter(t => !t.is_active && t.status !== 'active');
-  const activeCount = activeTeamsList.length;
-  const standbyCount = standbyTeamsList.length;
+  // Summary KPIs from real DB metrics
+  const workingNowTeams = teams.filter(t => t.duty_status === 'currently_working').length;
+  const assignedPendingTeams = teams.filter(t => t.duty_status === 'assigned_pending').length;
+  const offDutyTeams = teams.filter(t => t.duty_status === 'off_duty' || t.duty_status === 'off_duty_checked_out').length;
+  const totalCheckedInToday = teams.reduce((acc, t) => acc + Number(t.attendance?.present_count || 0), 0);
+  const totalRosterMembers = teams.reduce((acc, t) => acc + Number(t.attendance?.total_count || t.members?.length || 0), 0);
 
-  const totalPersonnel = teams.reduce((acc, t) => acc + (t.members?.length || 1), 0);
-  const totalPresent = teams.reduce((acc, t) => acc + (t.attendance?.present_count || t.members?.length || 1), 0);
-  const overallAttendancePercentage = totalPersonnel > 0 ? Math.round((totalPresent / totalPersonnel) * 100) : 100;
+  // Filtered table rows
+  const filteredTeams = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return teams.filter(t => {
+      if (dutyFilter === 'working' && t.duty_status !== 'currently_working') return false;
+      if (dutyFilter === 'assigned' && (t.active_tasks_count || 0) <= 0) return false;
+      if (dutyFilter === 'off_duty' && t.duty_status !== 'off_duty' && t.duty_status !== 'off_duty_checked_out') {
+        return false;
+      }
+      if (q) {
+        const hay = `${t.team_name} ${t.temporary_leader_name || ''} ${t.work_type || ''} ${t.current_location?.area_name || ''} ${t.assigned_work?.title || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [teams, dutyFilter, searchQuery]);
 
-  // Filtered teams for Live Ops view
-  const filteredLiveTeams = filterStatus === 'active'
-    ? activeTeamsList
-    : filterStatus === 'inactive'
-    ? standbyTeamsList
-    : teams;
+  // Worker real today status lookup from teams attendance logs
+  const workerTodayStatusMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const t of teams) {
+      for (const log of t.attendance?.logs || []) {
+        if (log.worker_id) map.set(String(log.worker_id), log.status);
+      }
+    }
+    return map;
+  }, [teams]);
 
-  // MTPI Metrics for Team Analysis view
-  const totalSolvedAcrossTeams = teams.reduce((acc, t) => acc + (t.performance?.problems_solved_count ?? 0), 0);
-  const avgMTPI = teams.length > 0
-    ? (teams.reduce((acc, t) => acc + (t.performance?.mtpi_score ?? 90), 0) / teams.length).toFixed(1)
-    : '90.0';
-  const avgSLACompliance = teams.length > 0
-    ? (teams.reduce((acc, t) => acc + (t.performance?.factors?.sla_timeliness ?? 95), 0) / teams.length).toFixed(1)
-    : '95.0';
-  const topSquad = [...teams].sort((a, b) => (b.performance?.mtpi_score || 0) - (a.performance?.mtpi_score || 0))[0] || teams[0];
+  // If user clicked "Performance" on any team, open the dedicated Team Performance Page
+  if (selectedPerformanceTeamId) {
+    const initialTeam = teams.find(t => String(t.id) === String(selectedPerformanceTeamId));
+    return (
+      <TeamPerformancePage
+        teamId={selectedPerformanceTeamId}
+        wardNumber={wardNumber}
+        initialTeam={initialTeam}
+        onBack={() => setSelectedPerformanceTeamId(null)}
+      />
+    );
+  }
 
   return (
     <div className="space-y-6 animate-in fade-in duration-200">
-      {/* Top Header */}
+      {/* 1. Direct Top Header */}
       <div className="bg-white rounded-3xl p-5 sm:p-6 border border-slate-200/80 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="flex items-center gap-2 mb-1">
-            <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#095c54] border border-emerald-200 text-[10px] font-black uppercase tracking-wider">
-              Ward Field Workforce Operations
-            </span>
-          </div>
+          <span className="px-2.5 py-0.5 rounded-full bg-emerald-50 text-[#095c54] border border-emerald-200 text-[10px] font-black uppercase tracking-wider inline-block mb-1">
+            Ward {wardNumber || ''} Field Workforce Operations
+          </span>
           <h2 className="text-xl sm:text-2xl font-black text-[#0f2925] tracking-tight">
-            Team Management &amp; Operational Analytics
+            Team Management &amp; Live Operations
           </h2>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Track assigned field teams on the ward map, monitor live working vs checked-out duty status, and open detailed team performance &amp; person attendance history.
+          </p>
         </div>
 
         <div className="flex items-center gap-2 self-start sm:self-auto">
@@ -316,7 +352,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
           <button
             onClick={fetchData}
             className="p-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 transition"
-            title="Refresh teams and live GPS monitoring"
+            title="Refresh teams and live status"
           >
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#095c54]' : ''}`} />
           </button>
@@ -337,938 +373,425 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
         </div>
       )}
 
-      {/* 3 PRIMARY SUB-TABS */}
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 p-1.5 bg-slate-100 rounded-2xl border border-slate-200/80">
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('live')}
-          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 ${
-            activeSubTab === 'live'
-              ? 'bg-[#095c54] text-white shadow-sm'
-              : 'text-slate-600 hover:bg-white/70 hover:text-[#0f2925]'
-          }`}
-        >
-          <Activity className="w-4 h-4" />
-          <span>1. Live Teams &amp; Field Ops ({activeCount} Active)</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('analysis')}
-          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 ${
-            activeSubTab === 'analysis'
-              ? 'bg-[#095c54] text-white shadow-sm'
-              : 'text-slate-600 hover:bg-white/70 hover:text-[#0f2925]'
-          }`}
-        >
-          <TrendingUp className="w-4 h-4" />
-          <span>2. Team Analysis</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setActiveSubTab('roster')}
-          className={`py-2.5 px-4 rounded-xl text-xs sm:text-sm font-black transition flex items-center justify-center gap-2 ${
-            activeSubTab === 'roster'
-              ? 'bg-[#095c54] text-white shadow-sm'
-              : 'text-slate-600 hover:bg-white/70 hover:text-[#0f2925]'
-          }`}
-        >
-          <Users className="w-4 h-4" />
-          <span>3. Formed Units &amp; Roster ({teams.length})</span>
-        </button>
-      </div>
-
-      {/* =========================================================================
-          SUB-TAB 1: LIVE TEAMS & FIELD OPS
-         ========================================================================= */}
-      {activeSubTab === 'live' && (
-        <div className="space-y-6 animate-in fade-in duration-150">
-          {/* Top 4 KPI Stat Cards */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                  Total Squads
-                </span>
-                <div className="text-2xl sm:text-3xl font-black text-[#0f2925] mt-1">
-                  {teams.length}
-                </div>
-                <span className="text-[11px] font-semibold text-slate-400">
-                  Municipal Units
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-slate-500">
-                <Users className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-5 rounded-3xl bg-emerald-50/60 border border-emerald-200 shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-emerald-800 flex items-center gap-1.5 uppercase tracking-wider">
-                  <span className="w-2 h-2 rounded-full bg-emerald-600 animate-pulse" />
-                  Active on Field
-                </span>
-                <div className="text-2xl sm:text-3xl font-black text-emerald-950 mt-1">
-                  {activeCount}
-                </div>
-                <span className="text-[11px] font-semibold text-emerald-800">
-                  Dispatched &amp; Working
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-emerald-100/70 border border-emerald-300/60 text-emerald-700">
-                <Activity className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                  Depot Standby
-                </span>
-                <div className="text-2xl sm:text-3xl font-black text-[#0f2925] mt-1">
-                  {standbyCount}
-                </div>
-                <span className="text-[11px] font-semibold text-slate-400">
-                  Inactive / Available
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-slate-50 border border-slate-100 text-slate-500">
-                <Shield className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                  Today&apos;s Attendance
-                </span>
-                <div className="text-2xl sm:text-3xl font-black text-[#0f2925] mt-1">
-                  {overallAttendancePercentage}%
-                </div>
-                <span className="text-[11px] font-semibold text-slate-400">
-                  {totalPresent} / {totalPersonnel} Personnel Checked In
-                </span>
-              </div>
-              <div className="p-3 rounded-2xl bg-teal-50 border border-teal-100 text-[#095c54]">
-                <UserCheck className="w-5 h-5" />
-              </div>
-            </div>
+      {/* 2. Quick Live Operations KPI Strip */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
+        <div className="p-4 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Total Teams</span>
+            <div className="text-2xl font-black text-[#0f2925] mt-0.5">{teams.length}</div>
           </div>
-
-          {/* Filter Pills Bar */}
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setFilterStatus('all')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-black transition ${
-                  filterStatus === 'all'
-                    ? 'bg-[#095c54] text-white shadow-xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                All Teams ({teams.length})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterStatus('active')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-black transition flex items-center gap-1.5 ${
-                  filterStatus === 'active'
-                    ? 'bg-[#095c54] text-white shadow-xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                <span className="w-2 h-2 rounded-full bg-emerald-400" />
-                Active Teams Only ({activeCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setFilterStatus('inactive')}
-                className={`px-3.5 py-1.5 rounded-full text-xs font-black transition ${
-                  filterStatus === 'inactive'
-                    ? 'bg-[#095c54] text-white shadow-xs'
-                    : 'bg-white text-slate-600 hover:bg-slate-100 border border-slate-200'
-                }`}
-              >
-                Inactive Teams Only ({standbyCount})
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5 text-xs text-slate-400 font-medium">
-              <span className="w-2 h-2 rounded-full bg-emerald-500 animate-ping inline-block" />
-              <span>Live GPS Refresh: Active Geofenced Monitoring</span>
-            </div>
-          </div>
-
-          {/* 2-Column Responsive Layout */}
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
-            {/* Left Column: Squad Cards */}
-            <div className="lg:col-span-7 space-y-5">
-              {filteredLiveTeams.length === 0 ? (
-                <div className="p-8 text-center bg-white rounded-3xl border border-slate-200/80 text-slate-500 text-xs">
-                  No squads match the selected filter.
-                </div>
-              ) : (
-                filteredLiveTeams.map(team => {
-                  const isActive = team.is_active || team.status === 'active';
-                  const loc = team.current_location || {};
-                  const isAttendanceCollapsed = collapsedAttendance[team.id];
-
-                  return (
-                    <div
-                      key={team.id}
-                      className={`bg-white rounded-3xl border p-5 sm:p-6 space-y-4 transition shadow-xs ${
-                        highlightedTeamId === team.id
-                          ? 'border-[#095c54] ring-2 ring-[#095c54]/20'
-                          : 'border-slate-200/90 hover:border-slate-300'
-                      }`}
-                    >
-                      {/* Top Badges & Leader Info */}
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span
-                            className={`px-2.5 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border flex items-center gap-1 ${
-                              isActive
-                                ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                                : 'bg-slate-100 text-slate-700 border-slate-200'
-                            }`}
-                          >
-                            <span
-                              className={`w-1.5 h-1.5 rounded-full ${
-                                isActive ? 'bg-emerald-600' : 'bg-slate-400'
-                              }`}
-                            />
-                            {isActive ? 'ACTIVE · CURRENTLY WORKING' : 'DEPOT STANDBY'}
-                          </span>
-                          <span className="px-2.5 py-0.5 rounded-full bg-teal-50 text-[#095c54] border border-teal-200 text-[10px] font-black uppercase">
-                            Ward {team.ward_number || wardNumber || 12} Squad
-                          </span>
-                        </div>
-
-                        <div className="flex flex-col items-end shrink-0">
-                          <span className="inline-flex items-center gap-1 font-bold text-amber-900 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200 text-xs">
-                            <Crown className="w-3.5 h-3.5 text-amber-600" />
-                            {team.temporary_leader_name || team.leader_name || 'Leader'}
-                          </span>
-                          <span className="text-[10px] text-slate-400 font-semibold mt-0.5">
-                            {team.members?.length || 1} Member{(team.members?.length || 1) === 1 ? '' : 's'} Total
-                          </span>
-                        </div>
-                      </div>
-
-                      {/* Squad Name & Work Type */}
-                      <div>
-                        <h3 className="text-lg font-black text-[#0f2925] tracking-tight">
-                          {team.team_name}
-                        </h3>
-                        <p className="text-xs text-slate-500 font-semibold">
-                          {team.work_type || 'Waste Collection & Dumping Clearance'}
-                        </p>
-                        {Array.isArray(team.specialized_categories) && team.specialized_categories.length > 0 && (
-                          <div className="flex items-center gap-1.5 flex-wrap mt-2">
-                            <span className="text-[10px] font-black text-slate-400 uppercase tracking-wider">Focus:</span>
-                            {team.specialized_categories.map((cat: string, cIdx: number) => (
-                              <span
-                                key={cIdx}
-                                className="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-[#095c54] border border-emerald-200"
-                              >
-                                🎯 {cat}
-                              </span>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Box: Current Work Location (Live Site) */}
-                      <div className="p-3.5 rounded-2xl bg-emerald-50/40 border border-emerald-200/70 space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex items-center gap-1.5 text-[11px] font-black text-[#095c54] uppercase tracking-wider">
-                            <MapPin className="w-3.5 h-3.5 text-[#095c54]" />
-                            <span>Current Work Location (Live Site)</span>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleHighlightOnMap(team)}
-                            className="px-2.5 py-1 rounded-lg bg-white hover:bg-emerald-50 text-[#095c54] border border-emerald-200 text-[11px] font-extrabold flex items-center gap-1 transition shadow-2xs active:scale-95"
-                          >
-                            <Compass className="w-3 h-3" />
-                            <span>Highlight on Map</span>
-                          </button>
-                        </div>
-                        <div className="text-xs font-black text-[#0f2925]">
-                          {loc.name || 'Municipal Field Site'}
-                        </div>
-                        <div className="text-[11px] text-slate-500 leading-relaxed font-medium">
-                          {loc.address || 'Navsari Municipal Ward Operations Area'}
-                        </div>
-                      </div>
-
-                      {/* Assigned Work & SLA / GPS Grid (if active) */}
-                      {isActive && team.assigned_work && (
-                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-1">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                              Assigned Work
-                            </span>
-                            <div className="text-xs font-black text-[#0f2925] line-clamp-1">
-                              {team.assigned_work.title}
-                            </div>
-                            <span className="inline-block px-2 py-0.5 rounded-md bg-teal-50 text-[#095c54] border border-teal-200 text-[10px] font-black">
-                              {team.assigned_work.category_name}
-                            </span>
-                          </div>
-
-                          <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 space-y-1">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                              SLA Target &amp; GPS
-                            </span>
-                            <div className="text-xs font-bold text-amber-800 flex items-center gap-1">
-                              <Clock className="w-3 h-3 text-amber-600 shrink-0" />
-                              <span>{team.assigned_work.sla_target}</span>
-                            </div>
-                            <div className="text-[10px] text-slate-500 font-mono font-medium">
-                              GPS: {team.assigned_work.gps}
-                            </div>
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Current Day Attendance */}
-                      <div className="pt-2 border-t border-slate-100 space-y-2">
-                        <button
-                          type="button"
-                          onClick={() => toggleAttendanceCollapse(team.id)}
-                          className="w-full flex items-center justify-between text-xs font-black text-[#0f2925] hover:text-[#095c54] transition"
-                        >
-                          <div className="flex items-center gap-1.5">
-                            <Calendar className="w-3.5 h-3.5 text-slate-400" />
-                            <span>Current Day Attendance ({team.attendance?.date || new Date().toISOString().split('T')[0]})</span>
-                          </div>
-                          <div className="flex items-center gap-1.5 text-emerald-700">
-                            <span>
-                              {team.attendance?.present_count || team.members?.length || 1} / {team.attendance?.total_count || team.members?.length || 1} Present ({team.attendance?.percentage || 100}%)
-                            </span>
-                            {isAttendanceCollapsed ? (
-                              <ChevronDown className="w-4 h-4 text-slate-400" />
-                            ) : (
-                              <ChevronUp className="w-4 h-4 text-slate-400" />
-                            )}
-                          </div>
-                        </button>
-
-                        {/* Progress Bar */}
-                        <div className="w-full h-2 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className="h-full bg-emerald-600 rounded-full transition-all duration-500"
-                            style={{ width: `${team.attendance?.percentage || 100}%` }}
-                          />
-                        </div>
-
-                        {/* Daily Worker Check-in Log */}
-                        {!isAttendanceCollapsed && (
-                          <div className="pt-2 space-y-2">
-                            <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                              Daily Worker Check-in Log
-                            </span>
-                            <div className="space-y-1.5">
-                              {(team.attendance?.logs || []).map((log: any, lIdx: number) => (
-                                <div
-                                  key={lIdx}
-                                  className="p-2.5 rounded-xl bg-slate-50 border border-slate-100 flex items-center justify-between gap-2 text-xs"
-                                >
-                                  <div className="space-y-0.5 min-w-0">
-                                    <div className="flex items-center gap-1.5">
-                                      <span className="w-2 h-2 rounded-full bg-emerald-500 shrink-0" />
-                                      <span className="font-extrabold text-[#0f2925] truncate">
-                                        {log.name || log.worker_name}
-                                      </span>
-                                      {log.is_leader && (
-                                        <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
-                                          Leader
-                                        </span>
-                                      )}
-                                    </div>
-                                    <div className="text-[10px] text-slate-400 font-medium truncate">
-                                      {log.designation || 'Sanitation Worker'} · {log.worker_code}
-                                    </div>
-                                  </div>
-
-                                  <div className="text-right shrink-0 space-y-0.5">
-                                    <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
-                                      {log.status || 'Present'}
-                                    </span>
-                                    <div className="text-[10px] text-slate-400 font-mono">
-                                      {log.check_in_time || '08:15 AM'} · GPS Match ({log.geofence_match_meters || '8.0m'})
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Right Column: Geolocation Map & Attendance Graph */}
-            <div className="lg:col-span-5 space-y-5">
-              {/* 1. Leaflet Geolocation Map */}
-              <ActiveTeamsMap
-                teams={teams}
-                highlightedTeamId={highlightedTeamId}
-                highlightedCoords={highlightedCoords}
-              />
-
-              {/* 2. Active Teams Attendance & Capacity Graph */}
-              <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-2">
-                    <BarChart3 className="w-4 h-4 text-[#095c54]" />
-                    <h3 className="text-sm font-extrabold text-[#0f2925]">
-                      Active Teams Attendance &amp; Capacity Graph
-                    </h3>
-                  </div>
-                  <span className="text-[10px] font-bold text-slate-400">
-                    Current Day Breakdown
-                  </span>
-                </div>
-
-                <div className="space-y-3.5">
-                  {teams.map(team => {
-                    const isActive = team.is_active || team.status === 'active';
-                    const attPct = team.attendance?.percentage || 100;
-                    return (
-                      <div key={team.id} className="space-y-1">
-                        <div className="flex items-center justify-between text-xs font-bold text-[#0f2925]">
-                          <span>{team.team_name}</span>
-                          <div className="flex items-center gap-2">
-                            <span
-                              className={`px-2 py-0.2 rounded-md text-[10px] font-black uppercase ${
-                                isActive
-                                  ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-                                  : 'bg-slate-100 text-slate-600'
-                              }`}
-                            >
-                              {isActive ? 'Active' : 'Standby'}
-                            </span>
-                            <span className="text-emerald-700">{attPct}%</span>
-                          </div>
-                        </div>
-                        <div className="w-full h-2.5 rounded-full bg-slate-100 overflow-hidden">
-                          <div
-                            className={`h-full rounded-full transition-all duration-500 ${
-                              isActive ? 'bg-[#095c54]' : 'bg-slate-400'
-                            }`}
-                            style={{ width: `${attPct}%` }}
-                          />
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {/* 3. Operational Balance Insight */}
-              <div className="p-4 rounded-3xl bg-emerald-50/50 border border-emerald-200/80 flex items-start gap-3">
-                <Info className="w-4 h-4 text-[#095c54] shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <h4 className="text-xs font-black text-[#0f2925]">
-                    Operational Balance Insight
-                  </h4>
-                  <p className="text-[11px] text-slate-600 leading-relaxed font-medium">
-                    {activeCount} squad{activeCount === 1 ? '' : 's'} currently active on field with {overallAttendancePercentage}% daily workforce presence. Ready units can be immediately assigned via the Complaint Management console.
-                  </p>
-                </div>
-              </div>
-            </div>
+          <div className="p-2.5 rounded-2xl bg-slate-50 text-slate-600 border border-slate-100">
+            <Users className="w-5 h-5" />
           </div>
         </div>
-      )}
 
-      {/* =========================================================================
-          SUB-TAB 2: TEAM OPERATIONAL ANALYSIS
-         ========================================================================= */}
-      {activeSubTab === 'analysis' && (
-        <div className="space-y-6 animate-in fade-in duration-150">
-          {/* Top KPI Metrics */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                Top Performing Squad
-              </span>
-              <div className="text-base sm:text-lg font-black text-[#0f2925] mt-1 truncate">
-                {topSquad?.team_name || 'Sanitation Squad 1'}
-              </div>
-              <span className="inline-block mt-1 px-2 py-0.5 rounded-md bg-amber-50 text-amber-900 border border-amber-200 text-[10px] font-black">
-                Efficiency {topSquad?.performance?.mtpi_score || 95.8}% · Grade {topSquad?.performance?.grade || 'A+ Elite'}
-              </span>
-            </div>
+        <div className="p-4 rounded-3xl bg-emerald-50/60 border border-emerald-200 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-emerald-800 uppercase tracking-wider block">Currently Working</span>
+            <div className="text-2xl font-black text-emerald-950 mt-0.5">{workingNowTeams}</div>
+            <span className="text-[10px] font-bold text-emerald-700">{assignedPendingTeams} awaiting check-in</span>
+          </div>
+          <div className="p-2.5 rounded-2xl bg-emerald-100 text-emerald-700 border border-emerald-200">
+            <Activity className="w-5 h-5" />
+          </div>
+        </div>
 
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                Total Problems Solved
-              </span>
-              <div className="text-2xl sm:text-3xl font-black text-[#0f2925] mt-1">
-                {totalSolvedAcrossTeams}
-              </div>
-              <span className="text-[11px] font-semibold text-slate-400">
-                Civic Issues Cleared Across Units
-              </span>
-            </div>
+        <div className="p-4 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Off Duty / Checked Out</span>
+            <div className="text-2xl font-black text-[#0f2925] mt-0.5">{offDutyTeams}</div>
+            <span className="text-[10px] font-bold text-slate-400">Standby or Shift Done</span>
+          </div>
+          <div className="p-2.5 rounded-2xl bg-orange-50 text-orange-600 border border-orange-100">
+            <Clock className="w-5 h-5" />
+          </div>
+        </div>
 
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                Average Squad Performance
-              </span>
-              <div className="text-2xl sm:text-3xl font-black text-emerald-950 mt-1">
-                {avgMTPI}%
-              </div>
-              <span className="text-[11px] font-semibold text-emerald-800">
-                High Operational Efficiency
-              </span>
+        <div className="p-4 rounded-3xl bg-white border border-slate-200/90 shadow-xs flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">Today Checked In</span>
+            <div className="text-2xl font-black text-[#0f2925] mt-0.5">
+              {totalCheckedInToday} / {totalRosterMembers}
             </div>
+            <span className="text-[10px] font-bold text-slate-400">Real GPS Check-In Logs</span>
+          </div>
+          <div className="p-2.5 rounded-2xl bg-teal-50 text-[#095c54] border border-teal-100">
+            <UserCheck className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
 
-            <div className="p-4 sm:p-5 rounded-3xl bg-white border border-slate-200/90 shadow-xs">
-              <span className="text-[11px] font-bold text-slate-500 block uppercase tracking-wider">
-                On-Time SLA Compliance
-              </span>
-              <div className="text-2xl sm:text-3xl font-black text-[#0f2925] mt-1">
-                {avgSLACompliance}%
-              </div>
-              <span className="text-[11px] font-semibold text-slate-400">
-                Within Standard Time Window
-              </span>
-            </div>
+      {/* 3. Interactive Ward-Only Assigned Teams Map (First View Directly Above Table) */}
+      <ActiveTeamsMap
+        teams={teams}
+        wardNumber={wardNumber}
+        highlightedTeamId={highlightedTeamId}
+        highlightedCoords={highlightedCoords}
+        onSelectTeamPerformance={id => setSelectedPerformanceTeamId(id)}
+      />
+
+      {/* 4. Teams List Table Directly Below Map (with Performance Button) */}
+      <div className="rounded-3xl bg-white border border-[#e2e8f0] shadow-xs overflow-hidden">
+        <div className="p-4 sm:p-5 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+          <div>
+            <h3 className="text-sm sm:text-base font-black text-[#0f2925] flex items-center gap-2">
+              <Users className="w-4 h-4 text-[#095c54]" />
+              <span>Ward Teams List ({filteredTeams.length})</span>
+            </h3>
+            <p className="text-[11px] text-slate-500 mt-0.5">
+              Click <strong>Performance</strong> on any team to inspect KPIs, charts, attendance rate, SLA breach rate, reopen rate, work history, and person-wise attendance.
+            </p>
           </div>
 
-          {/* Squad Performance Cards Grid */}
-          <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            {teams.map(team => {
-              const perf = team.performance || {};
-              const factors = perf.factors || {
-                resolution_success: 100,
-                attendance_discipline: 100,
-                sla_timeliness: 95,
-                work_velocity: 90,
-                citizen_verification: 90
-              };
-              const isActive = team.is_active || team.status === 'active';
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={e => {
+                  setSearchQuery(e.target.value);
+                  setTeamsPage(1);
+                }}
+                placeholder="Search team, area, task..."
+                className="pl-8 pr-3 py-1.5 rounded-xl border border-slate-200 text-xs focus:outline-none focus:border-[#095c54]"
+              />
+            </div>
 
-              return (
-                <div
-                  key={team.id}
-                  className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 space-y-4 flex flex-col justify-between"
-                >
-                  <div className="space-y-3">
-                    {/* Header */}
+            {[
+              { id: 'all', label: 'All' },
+              { id: 'working', label: 'Currently Working' },
+              { id: 'assigned', label: 'Assigned Work' },
+              { id: 'off_duty', label: 'Off Duty' }
+            ].map(f => (
+              <button
+                key={f.id}
+                type="button"
+                onClick={() => {
+                  setDutyFilter(f.id as any);
+                  setTeamsPage(1);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-black border transition ${
+                  dutyFilter === f.id
+                    ? 'bg-[#095c54] text-white border-[#095c54]'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'
+                }`}
+              >
+                {f.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Mobile Cards (< md) */}
+        <div className="md:hidden divide-y divide-slate-100">
+          {loading ? (
+            <div className="py-8 text-center text-slate-500 text-xs">
+              <RefreshCw className="w-5 h-5 text-[#095c54] animate-spin mx-auto mb-2" />
+              Loading teams...
+            </div>
+          ) : filteredTeams.length === 0 ? (
+            <div className="py-8 px-4 text-center text-slate-500 text-xs">No teams match the current filters.</div>
+          ) : (
+            filteredTeams
+              .slice((teamsPage - 1) * pageSize, teamsPage * pageSize)
+              .map(team => {
+                const duty = getDutyStatusStyle(team.duty_status);
+                return (
+                  <div key={team.id} className="p-4 space-y-2.5">
                     <div className="flex items-start justify-between gap-2">
                       <div>
-                        <span
-                          className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase tracking-wider border ${
-                            isActive
-                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
-                              : 'bg-slate-100 text-slate-700 border-slate-200'
-                          }`}
-                        >
-                          {isActive ? 'Active Working' : 'Standby'}
-                        </span>
-                        <h4 className="text-base font-black text-[#0f2925] mt-1">
-                          {team.team_name}
-                        </h4>
-                        <span className="text-[11px] text-slate-500 font-medium">
-                          Leader: {team.temporary_leader_name || 'Designated Leader'}
-                        </span>
+                        <div className="flex items-center gap-2">
+                          <span
+                            className="w-3 h-3 rounded-full shrink-0"
+                            style={{ backgroundColor: team.pin_color || '#095c54' }}
+                          />
+                          <span className="font-black text-sm text-[#0f2925]">{team.team_name}</span>
+                        </div>
+                        <span className="text-[11px] text-slate-500 block">{team.work_type}</span>
                       </div>
-
-                      {/* Score Gauge */}
-                      <div className="text-right shrink-0">
-                        <div className="text-xl font-black text-[#095c54]">
-                          {perf.mtpi_score ?? 90.0}%
-                        </div>
-                        <span className="px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-800 border border-emerald-200 text-[10px] font-black uppercase">
-                          {perf.grade || 'A+ Elite'}
-                        </span>
-                      </div>
-                    </div>
-
-                    {/* Problems Solved Count */}
-                    <div className="p-3 rounded-2xl bg-slate-50 border border-slate-200/70 flex items-center justify-between">
-                      <span className="text-xs font-bold text-slate-600">
-                        Problems Solved
-                      </span>
-                      <strong className="text-sm font-black text-[#095c54]">
-                        {(perf.problems_solved_count ?? 0)} Solved
-                      </strong>
-                    </div>
-
-                    {/* Currently Working Task */}
-                    <div className="p-3 rounded-2xl bg-emerald-50/30 border border-emerald-200/60 space-y-1">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                        Currently Working On
-                      </span>
-                      <div className="text-xs font-bold text-[#0f2925] line-clamp-2">
-                        {perf.current_task_title || 'Depot Standby / Ready for Dispatch'}
-                      </div>
-                    </div>
-
-                    {/* Operational Factor Breakdown Bars */}
-                    <div className="space-y-2 pt-1">
-                      <span className="text-[10px] font-black uppercase tracking-wider text-slate-400 block">
-                        Operational Factor Breakdown
-                      </span>
-
-                      <div className="space-y-1.5 text-xs">
-                        <div>
-                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                            <span>Resolution Rate</span>
-                            <span className="font-bold text-[#0f2925]">{factors.resolution_success}%</span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${factors.resolution_success}%` }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                            <span>Attendance &amp; Geofence Match</span>
-                            <span className="font-bold text-[#0f2925]">{factors.attendance_discipline}%</span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${factors.attendance_discipline}%` }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                            <span>SLA Timeliness</span>
-                            <span className="font-bold text-[#0f2925]">{factors.sla_timeliness}%</span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${factors.sla_timeliness}%` }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                            <span>Work Turnaround Speed</span>
-                            <span className="font-bold text-[#0f2925]">{factors.work_velocity}%</span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${factors.work_velocity}%` }} />
-                          </div>
-                        </div>
-
-                        <div>
-                          <div className="flex justify-between text-[11px] font-semibold text-slate-600">
-                            <span>Citizen Quality Verification</span>
-                            <span className="font-bold text-[#0f2925]">{factors.citizen_verification}%</span>
-                          </div>
-                          <div className="w-full h-1.5 rounded-full bg-slate-100 overflow-hidden">
-                            <div className="h-full bg-emerald-600 rounded-full" style={{ width: `${factors.citizen_verification}%` }} />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Performance Comparison Chart */}
-          <div className="bg-white rounded-3xl border border-slate-200/90 shadow-xs p-5 sm:p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-              <div className="flex items-center gap-2">
-                <BarChart3 className="w-4 h-4 text-[#095c54]" />
-                <h3 className="text-sm font-extrabold text-[#0f2925]">
-                  Squads Operational Performance &amp; Problem Solving Comparison
-                </h3>
-              </div>
-              <span className="text-[11px] font-bold text-slate-400">
-                Live Field Verification
-              </span>
-            </div>
-
-            <div className="space-y-4">
-              {teams.map(team => {
-                const score = team.performance?.mtpi_score ?? 90;
-                const solved = team.performance?.problems_solved_count ?? 0;
-                return (
-                  <div key={team.id} className="space-y-1.5">
-                    <div className="flex items-center justify-between text-xs font-bold text-[#0f2925]">
-                      <div className="flex items-center gap-2">
-                        <span>{team.team_name}</span>
-                        <span className="text-[10px] font-medium text-slate-400">
-                          ({solved} problems solved)
-                        </span>
-                      </div>
-                      <span className="font-extrabold text-[#095c54]">
-                        {score}% Performance
+                      <span className={`px-2 py-0.5 rounded-full text-[10px] font-black border inline-flex items-center gap-1 ${duty.bg}`}>
+                        <span className={`w-1.5 h-1.5 rounded-full ${duty.dot}`} />
+                        {duty.label}
                       </span>
                     </div>
-                    <div className="w-full h-3 rounded-full bg-slate-100 overflow-hidden">
-                      <div
-                        className="h-full bg-gradient-to-r from-emerald-600 to-[#095c54] rounded-full transition-all duration-500"
-                        style={{ width: `${score}%` }}
-                      />
+
+                    <div className="text-xs text-slate-600 space-y-0.5">
+                      <div><strong>Leader:</strong> {team.temporary_leader_name || 'Unassigned'} ({team.member_count || 0} members)</div>
+                      <div><strong>Area:</strong> {team.current_location?.area_name || team.current_location?.name}</div>
+                      <div><strong>Today Attendance:</strong> {team.attendance?.present_count ?? 0}/{team.attendance?.total_count ?? 0} checked in</div>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => setSelectedPerformanceTeamId(team.id)}
+                        className="flex-1 py-2 px-3 rounded-xl bg-[#095c54] text-white font-black text-xs flex items-center justify-center gap-1.5"
+                      >
+                        <BarChart3 className="w-3.5 h-3.5" />
+                        <span>Performance</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleHighlightOnMap(team)}
+                        className="p-2 rounded-xl bg-slate-100 text-slate-700"
+                        title="Locate on Map"
+                      >
+                        <MapPin className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleOpenEditTeam(team)}
+                        className="p-2 rounded-xl bg-emerald-50 text-[#095c54]"
+                        title="Edit Team"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteTeam(team.id, team.team_name)}
+                        className="p-2 rounded-xl bg-rose-50 text-rose-600"
+                        title="Disband Team"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
                     </div>
                   </div>
                 );
-              })}
-            </div>
-          </div>
+              })
+          )}
         </div>
-      )}
 
-      {/* =========================================================================
-          SUB-TAB 3: FORMED UNITS & ROSTER
-         ========================================================================= */}
-      {activeSubTab === 'roster' && (
-        <div className="space-y-6 animate-in fade-in duration-150">
-          {/* Critical Role Notice */}
-          <div className="p-4 rounded-3xl bg-amber-50/80 border border-amber-200 text-xs text-amber-950 font-medium space-y-1">
-            <p className="font-extrabold flex items-center gap-1.5 text-amber-900">
-              <Crown className="w-4 h-4 text-amber-700" />
-              <span>Temporary Leadership Rule (Core Architectural Requirement)</span>
-            </p>
-            <p className="text-amber-900 leading-relaxed">
-              There is strictly <strong>ONE worker role</strong>. A worker may be temporarily designated as Team Leader for a particular task only. After the assignment ends, that leadership ends. Do not create separate login accounts or permanent roles for Team Leaders.
-            </p>
-          </div>
-
-          {/* TABLE 1: ACTIVE SANITATION TEAMS */}
-          <div className="rounded-3xl bg-white border border-[#e2e8f0] shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <Users className="w-4 h-4 text-[#095c54]" />
-                <h3 className="text-sm font-extrabold text-[#0f2925]">
-                  Formed Sanitation Units ({teams.length})
-                </h3>
-              </div>
-              <span className="text-[11px] font-bold text-slate-400">Available for Complaint Dispatch</span>
-            </div>
-
-            {/* Mobile Cards for Teams (< md) */}
-            <div className="md:hidden divide-y divide-slate-100">
+        {/* Desktop Table (>= md) */}
+        <div className="hidden md:block overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50 text-slate-500 font-bold border-b border-slate-100">
+                <th className="py-3 px-4">Team &amp; Specialization</th>
+                <th className="py-3 px-4">Temp Leader &amp; Members</th>
+                <th className="py-3 px-4">Highlighted Area &amp; Current Task</th>
+                <th className="py-3 px-4">Live Duty Status</th>
+                <th className="py-3 px-4">Today Attendance</th>
+                <th className="py-3 px-4">Solved / SLA Breaches</th>
+                <th className="py-3 px-4 text-right">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
               {loading ? (
-                <div className="py-8 text-center text-slate-500 text-xs">
-                  <RefreshCw className="w-5 h-5 text-[#095c54] animate-spin mx-auto mb-2" />
-                  Loading teams...
-                </div>
-              ) : teams.length === 0 ? (
-                <div className="py-8 px-4 text-center text-slate-500 text-xs">
-                  No teams formed yet. Click &quot;Form New Squad&quot; above.
-                </div>
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                    <RefreshCw className="w-5 h-5 text-[#095c54] animate-spin mx-auto mb-2" />
+                    Loading teams...
+                  </td>
+                </tr>
+              ) : filteredTeams.length === 0 ? (
+                <tr>
+                  <td colSpan={7} className="py-8 text-center text-slate-500">
+                    No squads found matching the selected criteria.
+                  </td>
+                </tr>
               ) : (
-                teams
+                filteredTeams
                   .slice((teamsPage - 1) * pageSize, teamsPage * pageSize)
                   .map(team => {
-                    const memberWorkers = workers.filter(w => (team.worker_ids || []).includes(w.id));
+                    const duty = getDutyStatusStyle(team.duty_status);
+                    const presentCnt = team.attendance?.present_count ?? 0;
+                    const totalCnt = team.attendance?.total_count ?? team.members?.length ?? 0;
+
                     return (
-                      <div key={team.id} className="p-3 space-y-2">
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0">
-                            <span className="font-extrabold text-[#0f2925] text-xs block truncate">{team.team_name}</span>
-                            <span className="text-[10px] font-bold text-[#095c54] block truncate">{team.work_type || 'General Civic Sanitation Squad'}</span>
+                      <tr key={team.id} className="hover:bg-slate-50/70 transition">
+                        <td className="py-3.5 px-4">
+                          <div className="flex items-center gap-2">
+                            <span
+                              className="w-3 h-3 rounded-full shrink-0 border border-white shadow-2xs"
+                              style={{ backgroundColor: team.pin_color || '#095c54' }}
+                            />
+                            <span className="font-extrabold text-[#0f2925] text-sm">{team.team_name}</span>
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
+                          <span className="text-[11px] font-semibold text-[#095c54] block mt-0.5 pl-5">
+                            {team.work_type}
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4">
+                          <span className="inline-flex items-center gap-1 font-bold text-amber-900 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
+                            <Crown className="w-3 h-3 text-amber-600" />
+                            {team.temporary_leader_name || 'Unassigned'}
+                          </span>
+                          <span className="text-[11px] text-slate-500 font-semibold block mt-1">
+                            {totalCnt} Member{totalCnt === 1 ? '' : 's'}
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 max-w-[230px]">
+                          <div className="font-bold text-slate-800 truncate flex items-center gap-1">
+                            <MapPin className="w-3 h-3 text-[#095c54] shrink-0" />
+                            <span>{team.current_location?.area_name || team.current_location?.name}</span>
+                          </div>
+                          <span className="text-[11px] text-slate-500 truncate block mt-0.5">
+                            {team.assigned_work ? `${team.assigned_work.task_code}: ${team.assigned_work.title}` : 'No active work assigned'}
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <span className={`px-2.5 py-1 rounded-full text-[11px] font-black border inline-flex items-center gap-1.5 ${duty.bg}`}>
+                            <span className={`w-1.5 h-1.5 rounded-full ${duty.dot}`} />
+                            {duty.label}
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="font-extrabold text-slate-900">
+                            {presentCnt} / {totalCnt} Checked In
+                          </div>
+                          <span className="text-[10px] text-slate-500 font-medium">
+                            {team.attendance?.working_now_count ?? 0} working · {team.attendance?.checked_out_count ?? 0} out
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 whitespace-nowrap">
+                          <div className="font-extrabold text-[#095c54]">
+                            {team.works_resolved_count ?? 0} / {team.works_assigned_count ?? 0} Resolved
+                          </div>
+                          <span className={`text-[10px] font-bold ${(team.sla_breach_count || 0) > 0 ? 'text-rose-600' : 'text-slate-500'}`}>
+                            {team.sla_breach_count ?? 0} SLA breaches
+                          </span>
+                        </td>
+
+                        <td className="py-3.5 px-4 text-right whitespace-nowrap">
+                          <div className="flex items-center justify-end gap-1.5">
                             <button
+                              type="button"
+                              onClick={() => setSelectedPerformanceTeamId(team.id)}
+                              className="px-3 py-1.5 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white font-black text-xs transition shadow-2xs inline-flex items-center gap-1.5"
+                            >
+                              <BarChart3 className="w-3.5 h-3.5" />
+                              <span>Performance</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleHighlightOnMap(team)}
+                              className="p-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 transition"
+                              title="Locate team pin on map"
+                            >
+                              <MapPin className="w-3.5 h-3.5" />
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => handleOpenEditTeam(team)}
-                              className="p-1.5 rounded-lg bg-emerald-50 text-[#095c54] border border-emerald-200"
+                              className="p-1.5 rounded-lg bg-emerald-50 text-[#095c54] hover:bg-emerald-100 border border-emerald-200 transition"
+                              title="Edit squad"
                             >
                               <Pencil className="w-3.5 h-3.5" />
                             </button>
                             <button
+                              type="button"
                               onClick={() => handleDeleteTeam(team.id, team.team_name)}
-                              className="p-1.5 rounded-lg bg-rose-50 text-rose-600 border border-rose-200"
+                              className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200 transition"
+                              title="Disband squad"
                             >
                               <Trash2 className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
-                          <span className="inline-flex items-center gap-1 font-bold text-amber-900 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                            <Crown className="w-3 h-3 text-amber-600" />
-                            {team.temporary_leader_name || 'Leader'}
-                          </span>
-                          <span className="px-2 py-0.5 rounded-md font-bold bg-slate-100 text-slate-700">
-                            {memberWorkers.length || team.members?.length || 1} Members
-                          </span>
-                        </div>
-                      </div>
+                        </td>
+                      </tr>
                     );
                   })
               )}
-            </div>
-
-            {/* Desktop Table (>= md) */}
-            <div className="hidden md:block overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-500 font-bold border-b border-slate-100">
-                    <th className="py-3 px-4">Squad Name</th>
-                    <th className="py-3 px-4">Work Specialization</th>
-                    <th className="py-3 px-4">Temporary Leader</th>
-                    <th className="py-3 px-4">Personnel Roster</th>
-                    <th className="py-3 px-4">Shift &amp; Status</th>
-                    <th className="py-3 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {loading ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500">
-                        <RefreshCw className="w-5 h-5 text-[#095c54] animate-spin mx-auto mb-2" />
-                        Loading units...
-                      </td>
-                    </tr>
-                  ) : teams.length === 0 ? (
-                    <tr>
-                      <td colSpan={6} className="py-8 text-center text-slate-500">
-                        No squads formed yet.
-                      </td>
-                    </tr>
-                  ) : (
-                    teams
-                      .slice((teamsPage - 1) * pageSize, teamsPage * pageSize)
-                      .map(team => {
-                        const memberWorkers = workers.filter(w => (team.worker_ids || []).includes(w.id));
-                        return (
-                          <tr key={team.id} className="hover:bg-slate-50/60 transition">
-                            <td className="py-3 px-4">
-                              <span className="font-extrabold text-[#0f2925] block">{team.team_name}</span>
-                              <span className="text-[10px] text-slate-400 font-medium">Ward {team.ward_number || 12}</span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="font-bold text-[#095c54]">{team.work_type || 'General Civic Sanitation Squad'}</span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="inline-flex items-center gap-1 font-bold text-amber-900 bg-amber-50 px-2 py-0.5 rounded-md border border-amber-200">
-                                <Crown className="w-3 h-3 text-amber-600" />
-                                {team.temporary_leader_name || 'Designated Leader'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="font-semibold text-slate-700">
-                                {memberWorkers.length || team.members?.length || 1} Workers
-                              </span>
-                            </td>
-                            <td className="py-3 px-4">
-                              <span className="px-2 py-0.5 rounded-md font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200">
-                                {team.status || 'Active'}
-                              </span>
-                            </td>
-                            <td className="py-3 px-4 text-right">
-                              <div className="flex items-center justify-end gap-1.5">
-                                <button
-                                  onClick={() => handleOpenEditTeam(team)}
-                                  className="p-1.5 rounded-lg bg-emerald-50 text-[#095c54] hover:bg-emerald-100 border border-emerald-200 transition"
-                                  title="Edit squad"
-                                >
-                                  <Pencil className="w-3.5 h-3.5" />
-                                </button>
-                                <button
-                                  onClick={() => handleDeleteTeam(team.id, team.team_name)}
-                                  className="p-1.5 rounded-lg bg-rose-50 text-rose-600 hover:bg-rose-100 border border-rose-200 transition"
-                                  title="Disband squad"
-                                >
-                                  <Trash2 className="w-3.5 h-3.5" />
-                                </button>
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })
-                  )}
-                </tbody>
-              </table>
-            </div>
-
-            <TablePagination
-              currentPage={teamsPage}
-              totalItems={teams.length}
-              pageSize={pageSize}
-              onPageChange={setTeamsPage}
-            />
-          </div>
-
-          {/* TABLE 2: WARD WORKER ROSTER */}
-          <div className="rounded-3xl bg-white border border-[#e2e8f0] shadow-xs overflow-hidden">
-            <div className="p-4 border-b border-slate-100 flex items-center justify-between">
-              <div className="flex items-center gap-2">
-                <UserCheck className="w-4 h-4 text-[#095c54]" />
-                <h3 className="text-sm font-extrabold text-[#0f2925]">
-                  Ward Worker Personnel Roster ({workers.length})
-                </h3>
-              </div>
-              <span className="text-[11px] font-bold text-slate-400">Ward {wardNumber || 12} Field Staff</span>
-            </div>
-
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead>
-                  <tr className="bg-slate-50 text-slate-500 font-bold border-b border-slate-100">
-                    <th className="py-3 px-4">Worker Code</th>
-                    <th className="py-3 px-4">Full Name</th>
-                    <th className="py-3 px-4">Designation</th>
-                    <th className="py-3 px-4">Assigned Squads</th>
-                    <th className="py-3 px-4">Duty Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100">
-                  {workers
-                    .slice((rosterPage - 1) * pageSize, rosterPage * pageSize)
-                    .map(worker => {
-                      const assignedTeams = teams.filter(t => (t.worker_ids || []).includes(worker.id));
-                      return (
-                        <tr key={worker.id} className="hover:bg-slate-50/60 transition">
-                          <td className="py-3 px-4 font-mono font-bold text-[#095c54]">
-                            {worker.worker_code || 'WRK-2026-001'}
-                          </td>
-                          <td className="py-3 px-4 font-extrabold text-[#0f2925]">
-                            {worker.full_name || worker.name}
-                          </td>
-                          <td className="py-3 px-4 text-slate-600 font-medium">
-                            {worker.designation || 'Sanitation Worker'}
-                          </td>
-                          <td className="py-3 px-4">
-                            {assignedTeams.length > 0 ? (
-                              <div className="flex flex-wrap gap-1">
-                                {assignedTeams.map(at => (
-                                  <span key={at.id} className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 font-semibold text-slate-700">
-                                    {at.team_name}
-                                  </span>
-                                ))}
-                              </div>
-                            ) : (
-                              <span className="text-slate-400 font-medium">Unassigned</span>
-                            )}
-                          </td>
-                          <td className="py-3 px-4">
-                            <span className="px-2 py-0.5 rounded-md font-bold text-[10px] bg-emerald-50 text-emerald-800 border border-emerald-200">
-                              On Duty / Verified
-                            </span>
-                          </td>
-                        </tr>
-                      );
-                    })}
-                </tbody>
-              </table>
-            </div>
-
-            <TablePagination
-              currentPage={rosterPage}
-              totalItems={workers.length}
-              pageSize={pageSize}
-              onPageChange={setRosterPage}
-            />
-          </div>
+            </tbody>
+          </table>
         </div>
-      )}
+
+        <TablePagination
+          currentPage={teamsPage}
+          totalItems={filteredTeams.length}
+          pageSize={pageSize}
+          onPageChange={setTeamsPage}
+        />
+      </div>
+
+      {/* 5. Ward Worker Personnel Roster */}
+      <div className="rounded-3xl bg-white border border-[#e2e8f0] shadow-xs overflow-hidden">
+        <div className="p-4 border-b border-slate-100 flex items-center justify-between">
+          <div className="flex items-center gap-2">
+            <UserCheck className="w-4 h-4 text-[#095c54]" />
+            <h3 className="text-sm font-extrabold text-[#0f2925]">
+              Ward Worker Personnel Roster ({workers.length})
+            </h3>
+          </div>
+          <span className="text-[11px] font-bold text-slate-400">Ward {wardNumber || ''} Field Staff</span>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="bg-slate-50 text-slate-500 font-bold border-b border-slate-100">
+                <th className="py-3 px-4">Worker Code</th>
+                <th className="py-3 px-4">Full Name</th>
+                <th className="py-3 px-4">Designation</th>
+                <th className="py-3 px-4">Assigned Squads</th>
+                <th className="py-3 px-4">Real Today Attendance</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100">
+              {workers
+                .slice((rosterPage - 1) * pageSize, rosterPage * pageSize)
+                .map(worker => {
+                  const assignedTeams = teams.filter(t => (t.worker_ids || []).includes(worker.id));
+                  const realStatus = workerTodayStatusMap.get(String(worker.id)) || (assignedTeams.length > 0 ? 'No Work Assigned' : 'Unassigned');
+                  return (
+                    <tr key={worker.id} className="hover:bg-slate-50/60 transition">
+                      <td className="py-3 px-4 font-mono font-bold text-[#095c54]">
+                        {worker.worker_code || 'WRK-NMC'}
+                      </td>
+                      <td className="py-3 px-4 font-extrabold text-[#0f2925]">
+                        {worker.full_name || worker.name}
+                      </td>
+                      <td className="py-3 px-4 text-slate-600 font-medium">
+                        {worker.designation || 'Sanitation Worker'}
+                      </td>
+                      <td className="py-3 px-4">
+                        {assignedTeams.length > 0 ? (
+                          <div className="flex flex-wrap gap-1">
+                            {assignedTeams.map(at => (
+                              <span key={at.id} className="px-1.5 py-0.5 rounded text-[10px] bg-slate-100 font-semibold text-slate-700">
+                                {at.team_name}
+                              </span>
+                            ))}
+                          </div>
+                        ) : (
+                          <span className="text-slate-400 font-medium">Unassigned</span>
+                        )}
+                      </td>
+                      <td className="py-3 px-4">
+                        <span
+                          className={`px-2 py-0.5 rounded-full font-bold text-[10px] border ${
+                            realStatus === 'Working (Checked In)'
+                              ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
+                              : realStatus === 'Checked Out'
+                              ? 'bg-orange-50 text-orange-800 border-orange-200'
+                              : realStatus === 'Not Checked In'
+                              ? 'bg-rose-50 text-rose-700 border-rose-200'
+                              : 'bg-slate-100 text-slate-600 border-slate-200'
+                          }`}
+                        >
+                          {realStatus}
+                        </span>
+                      </td>
+                    </tr>
+                  );
+                })}
+            </tbody>
+          </table>
+        </div>
+
+        <TablePagination
+          currentPage={rosterPage}
+          totalItems={workers.length}
+          pageSize={pageSize}
+          onPageChange={setRosterPage}
+        />
+      </div>
 
       {/* MODAL: CREATE NEW SQUAD */}
       {showCreateTeamModal && (
@@ -1276,12 +799,8 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
           <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 my-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-base font-black text-[#0f2925]">
-                  Form New Sanitation Squad
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Select workers and designate one temporary Team Leader.
-                </p>
+                <h3 className="text-base font-black text-[#0f2925]">Form New Sanitation Squad</h3>
+                <p className="text-xs text-slate-500">Select workers and designate one temporary Team Leader.</p>
               </div>
               <button
                 type="button"
@@ -1294,9 +813,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
 
             <form onSubmit={handleCreateTeamSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Squad Name *
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Squad Name *</label>
                 <input
                   type="text"
                   value={newTeamName}
@@ -1308,9 +825,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Work Specialization
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Work Specialization</label>
                 <select
                   value={workType}
                   onChange={e => setWorkType(e.target.value)}
@@ -1323,7 +838,6 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
                 </select>
               </div>
 
-              {/* Specialization Categories Picker */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-slate-700">
@@ -1347,9 +861,6 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
                     </button>
                   </div>
                 </div>
-                <p className="text-[11px] text-slate-500 mb-2">
-                  Select the categories this squad is formed to resolve. The AI recommendation algorithm matches incoming complaints to this team.
-                </p>
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 max-h-36 overflow-y-auto p-1.5 border border-slate-200 rounded-xl bg-slate-50/50">
                   {availableCategories.map(cat => {
                     const isChecked = selectedCategories.includes(cat);
@@ -1406,12 +917,8 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
                             className="rounded text-[#095c54] focus:ring-[#095c54]"
                           />
                           <div>
-                            <span className="font-extrabold text-[#0f2925] block">
-                              {w.full_name || w.name}
-                            </span>
-                            <span className="text-[10px] text-slate-400 font-mono">
-                              {w.worker_code}
-                            </span>
+                            <span className="font-extrabold text-[#0f2925] block">{w.full_name || w.name}</span>
+                            <span className="text-[10px] text-slate-400 font-mono">{w.worker_code}</span>
                           </div>
                         </div>
 
@@ -1465,12 +972,8 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
           <div className="bg-white rounded-3xl max-w-xl w-full p-5 sm:p-6 shadow-2xl border border-slate-200 space-y-4 my-6">
             <div className="flex items-center justify-between border-b border-slate-100 pb-3">
               <div>
-                <h3 className="text-base font-black text-[#0f2925]">
-                  Edit Squad: {editingTeam.team_name}
-                </h3>
-                <p className="text-xs text-slate-500">
-                  Update unit roster and temporary leadership assignment.
-                </p>
+                <h3 className="text-base font-black text-[#0f2925]">Edit Squad: {editingTeam.team_name}</h3>
+                <p className="text-xs text-slate-500">Update unit roster and temporary leadership assignment.</p>
               </div>
               <button
                 type="button"
@@ -1483,9 +986,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
 
             <form onSubmit={handleUpdateTeamSubmit} className="space-y-4">
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Squad Name *
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Squad Name *</label>
                 <input
                   type="text"
                   value={editTeamName}
@@ -1496,9 +997,7 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
               </div>
 
               <div>
-                <label className="block text-xs font-bold text-slate-700 mb-1">
-                  Work Specialization
-                </label>
+                <label className="block text-xs font-bold text-slate-700 mb-1">Work Specialization</label>
                 <select
                   value={editWorkType}
                   onChange={e => setEditWorkType(e.target.value)}
@@ -1511,7 +1010,6 @@ export const TeamManagementView: React.FC<TeamManagementViewProps> = ({ wardNumb
                 </select>
               </div>
 
-              {/* Edit Specialization Categories Picker */}
               <div>
                 <div className="flex items-center justify-between mb-1">
                   <label className="block text-xs font-bold text-slate-700">

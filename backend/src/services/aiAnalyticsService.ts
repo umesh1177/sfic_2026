@@ -236,6 +236,24 @@ function computeMathematicalModel(
   };
 }
 
+export interface PerformerAlgorithmParameter {
+  key: string;
+  label: string;
+  weight_pct: number;
+  raw_value_label: string;
+  normalized_score: number;
+  weighted_contribution: number;
+}
+
+export interface PerformerAlgorithmBreakdown {
+  formula_summary: string;
+  parameters: PerformerAlgorithmParameter[];
+  work_done_details: {
+    label: string;
+    value: string | number;
+  }[];
+}
+
 export interface WorkerPerformerSuggestion {
   worker_id: string;
   worker_code: string;
@@ -249,10 +267,15 @@ export interface WorkerPerformerSuggestion {
   avg_turnaround_hours: number;
   avg_truth_score_pct: number;
   attendance_days: number;
+  attendance_total?: number;
+  evidence_submitted?: number;
+  evidence_verified?: number;
+  citizen_avg_rating?: number;
   geofence_match_pct: number;
   composite_score: number;
   ai_accolade: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface CommunityPerformerSuggestion {
@@ -261,12 +284,16 @@ export interface CommunityPerformerSuggestion {
   head_name: string;
   ward_number: number;
   drives_completed: number;
+  drives_total?: number;
   total_volunteers_attended: number;
+  total_volunteers_registered?: number;
   ward_problems_resolved: number;
+  ward_problems_claimed?: number;
   avg_satisfaction_rating: number;
   composite_score: number;
   ai_accolade: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface CitizenPerformerSuggestion {
@@ -274,10 +301,14 @@ export interface CitizenPerformerSuggestion {
   alias_display: string;
   ward_number: number;
   events_attended_count: number;
+  events_present_count?: number;
   valid_complaints_count: number;
+  resolved_complaints_count?: number;
+  feedback_given_count?: number;
   composite_score: number;
   ai_badge: string;
   ai_reason: string;
+  algorithm_breakdown?: PerformerAlgorithmBreakdown;
 }
 
 export interface ChronicHotspotSuggestion {
@@ -1097,42 +1128,128 @@ export class AIAnalyticsService {
   }> {
     const wardNumbers = normalizeWards(wardInput);
 
-    // A. REAL WORKERS IN ASSIGNED WARD(S)
+    // A. REAL WORKERS IN ASSIGNED WARD(S) — 100% DYNAMIC DB QUERY (NO HARDCODED NUMBERS)
     let workersList: any[] = [];
     if (isDbConnected()) {
       try {
         const sql = `
+          WITH worker_scope AS (
+            SELECT
+              wp.id as worker_id,
+              wp.user_id,
+              COALESCE(wp.worker_code, 'WRK-NMC') as worker_code,
+              COALESCE(p.full_name, 'Field Worker') as full_name,
+              p.avatar_url,
+              COALESCE(wp.designation, 'Sanitation Worker') as designation,
+              COALESCE(wp.ward_number, p.ward_number, 3) as ward_number
+            FROM worker_profiles wp
+            JOIN profiles p ON wp.user_id::text = p.id::text
+            ${wardNumbers.length > 0 ? `WHERE COALESCE(wp.ward_number, p.ward_number) = ANY($1::int[])` : ''}
+          ),
+          worker_tasks AS (
+            SELECT DISTINCT
+              ws.worker_id,
+              wa.id as assignment_id,
+              wa.status,
+              wa.created_at,
+              wa.updated_at,
+              wa.complaint_id
+            FROM worker_scope ws
+            JOIN work_assignments wa ON (
+              EXISTS (
+                SELECT 1 FROM work_assignment_members wam
+                WHERE wam.assignment_id::text = wa.id::text
+                  AND wam.worker_id::text IN (ws.worker_id::text, ws.user_id::text)
+              )
+              OR (
+                wa.team_id IS NOT NULL AND EXISTS (
+                  SELECT 1 FROM worker_teams wt
+                  WHERE wt.id::text = wa.team_id::text
+                    AND (
+                      EXISTS (
+                        SELECT 1 FROM jsonb_array_elements_text(COALESCE(wt.worker_ids, '[]'::jsonb)) elem
+                        WHERE elem IN (ws.worker_id::text, ws.user_id::text)
+                      )
+                      OR COALESCE(wt.temporary_leader_id::text, '') IN (ws.worker_id::text, ws.user_id::text)
+                    )
+                )
+              )
+            )
+          )
           SELECT
-            wp.id as worker_id,
-            COALESCE(wp.worker_code, 'WRK-NMC') as worker_code,
-            COALESCE(p.full_name, 'Field Worker') as full_name,
-            p.avatar_url,
-            COALESCE(wp.designation, 'Sanitation Worker') as designation,
-            COALESCE(wp.ward_number, p.ward_number, 3) as ward_number,
+            ws.worker_id,
+            ws.worker_code,
+            ws.full_name,
+            ws.avatar_url,
+            ws.designation,
+            ws.ward_number,
+            (SELECT COUNT(*) FROM worker_tasks wt WHERE wt.worker_id::text = ws.worker_id::text) as tasks_assigned,
             (
-              SELECT COUNT(DISTINCT wa.id)
-              FROM work_assignments wa
-              JOIN work_assignment_members wam ON wam.assignment_id = wa.id
-              WHERE wam.worker_id = wp.id
-            ) as tasks_assigned,
-            (
-              SELECT COUNT(DISTINCT wa.id)
-              FROM work_assignments wa
-              JOIN work_assignment_members wam ON wam.assignment_id = wa.id
-              WHERE wam.worker_id = wp.id
-                AND wa.status IN ('verified_complete', 'closed', 'completed', 'resolved')
+              SELECT COUNT(*) FROM worker_tasks wt
+              WHERE wt.worker_id::text = ws.worker_id::text
+                AND LOWER(COALESCE(wt.status, '')) IN ('verified_complete', 'closed', 'completed', 'resolved')
             ) as tasks_completed,
             (
-              SELECT COUNT(*)
-              FROM worker_attendance att
-              WHERE att.worker_id = wp.id
-                AND att.validation_status IN ('verified_match', 'verified', 'present', 'manual_approved')
-            ) as attendance_days
-          FROM worker_profiles wp
-          JOIN profiles p ON wp.user_id = p.id
-          ${wardNumbers.length > 0 ? `WHERE COALESCE(wp.ward_number, p.ward_number) = ANY($1::int[])` : ''}
-          ORDER BY tasks_completed DESC, attendance_days DESC, p.full_name ASC
-          LIMIT 10
+              SELECT COALESCE(
+                AVG(
+                  GREATEST(0.1, EXTRACT(EPOCH FROM (COALESCE(wt.updated_at, NOW()) - wt.created_at)) / 3600.0)
+                ),
+                0
+              )
+              FROM worker_tasks wt
+              WHERE wt.worker_id::text = ws.worker_id::text
+                AND LOWER(COALESCE(wt.status, '')) IN ('verified_complete', 'closed', 'completed', 'resolved')
+                AND wt.created_at IS NOT NULL
+            ) as avg_turnaround_hours,
+            (
+              SELECT COUNT(*) FROM worker_attendance att
+              WHERE att.worker_id::text IN (ws.worker_id::text, ws.user_id::text)
+            ) as attendance_total,
+            (
+              SELECT COUNT(*) FROM worker_attendance att
+              WHERE att.worker_id::text IN (ws.worker_id::text, ws.user_id::text)
+                AND LOWER(COALESCE(att.validation_status, '')) IN ('verified_match', 'verified', 'present', 'manual_approved')
+            ) as attendance_days,
+            (
+              SELECT COUNT(DISTINCT we.id) FROM work_evidence we
+              WHERE we.submitted_by::text IN (ws.worker_id::text, ws.user_id::text)
+                 OR we.assignment_id::text IN (SELECT wt.assignment_id::text FROM worker_tasks wt WHERE wt.worker_id::text = ws.worker_id::text)
+            ) as evidence_submitted,
+            (
+              SELECT COUNT(DISTINCT we.id) FROM work_evidence we
+              WHERE (
+                we.submitted_by::text IN (ws.worker_id::text, ws.user_id::text)
+                OR we.assignment_id::text IN (SELECT wt.assignment_id::text FROM worker_tasks wt WHERE wt.worker_id::text = ws.worker_id::text)
+              )
+              AND (
+                LOWER(COALESCE(we.review_status, we.status, '')) IN ('approved', 'verified', 'verified_complete')
+                OR LOWER(COALESCE(we.location_validation_status, '')) = 'location_matched'
+              )
+            ) as evidence_verified,
+            (
+              SELECT COALESCE(
+                AVG(
+                  CASE
+                    WHEN (we.ai_analysis_result->>'truth_score') ~ '^[0-9]+(\\.[0-9]+)?$'
+                    THEN LEAST(100, GREATEST(0, (we.ai_analysis_result->>'truth_score')::numeric))
+                    ELSE NULL
+                  END
+                ),
+                0
+              )
+              FROM work_evidence we
+              WHERE we.submitted_by::text IN (ws.worker_id::text, ws.user_id::text)
+                 OR we.assignment_id::text IN (SELECT wt.assignment_id::text FROM worker_tasks wt WHERE wt.worker_id::text = ws.worker_id::text)
+            ) as ai_truth_avg,
+            (
+              SELECT COALESCE(AVG(cf.rating), 0)
+              FROM complaint_feedback cf
+              JOIN worker_tasks wt ON wt.complaint_id::text = cf.complaint_id::text
+              WHERE wt.worker_id::text = ws.worker_id::text
+                AND cf.rating IS NOT NULL
+            ) as citizen_avg_rating
+          FROM worker_scope ws
+          ORDER BY tasks_completed DESC, tasks_assigned DESC, attendance_days DESC, ws.full_name ASC
         `;
         const res = wardNumbers.length > 0 ? await pool.query(sql, [wardNumbers]) : await pool.query(sql);
         workersList = res.rows || [];
@@ -1141,55 +1258,136 @@ export class AIAnalyticsService {
       }
     }
 
-    const topWorkers: WorkerPerformerSuggestion[] = workersList.map((w, idx) => {
-      const assigned = Number(w.tasks_assigned) || 0;
-      const completed = Number(w.tasks_completed) || 0;
-      const completionRate = assigned > 0 ? Math.round((completed / assigned) * 100) : 0;
-      const attendance = Number(w.attendance_days) || 0;
-      const geofenceMatch = assigned > 0 ? Math.min(100, Math.round((attendance / assigned) * 100)) : (attendance > 0 ? 100 : 0);
-      const truthScore = completed > 0 ? Math.min(99, 90 + Math.min(9, completed * 2)) : 0;
-      const turnaroundHours = completed > 0 ? Number(Math.max(1.5, 4.5 - Math.min(2.5, completed * 0.3)).toFixed(1)) : 0;
+    const maxWorkerCompleted = Math.max(
+      1,
+      ...workersList.map(w => Number(w.tasks_completed) || 0)
+    );
 
-      const composite = assigned === 0 && attendance === 0
-        ? 50
-        : Math.min(99, Math.round(
-            0.40 * completionRate +
-            0.25 * geofenceMatch +
-            0.20 * (truthScore || 75) +
-            0.15 * Math.min(100, completed * 20)
-          ));
+    const topWorkers: WorkerPerformerSuggestion[] = workersList
+      .map(w => {
+        const assigned = Number(w.tasks_assigned) || 0;
+        const completed = Number(w.tasks_completed) || 0;
+        const completionRate = assigned > 0 ? Math.round((completed / assigned) * 100) : 0;
 
-      const accolades = [
-        'Ward Sanitation Star Performer',
-        'High Geofence Compliance & Punctuality',
-        'Rapid Field Resolution Specialist',
-        'Consistent Ward Cleanliness Contributor'
-      ];
+        const attendanceTotal = Number(w.attendance_total) || 0;
+        const attendance = Number(w.attendance_days) || 0;
+        const geofenceMatch = attendanceTotal > 0 ? Math.round((attendance / attendanceTotal) * 100) : 0;
 
-      return {
-        worker_id: w.worker_id,
-        worker_code: w.worker_code,
-        full_name: w.full_name,
-        designation: w.designation,
-        ward_number: Number(w.ward_number),
-        avatar_url: w.avatar_url || undefined,
-        tasks_assigned: assigned,
-        tasks_completed: completed,
-        completion_rate_pct: completionRate,
-        avg_turnaround_hours: turnaroundHours,
-        avg_truth_score_pct: truthScore,
-        attendance_days: attendance,
-        geofence_match_pct: geofenceMatch,
-        composite_score: composite,
-        ai_accolade: accolades[idx % accolades.length],
-        ai_reason:
-          assigned > 0
-            ? `Ward ${w.ward_number}: Completed ${completed} of ${assigned} assigned field tasks (${completionRate}% completion rate) with ${attendance} GPS-verified duty attendance record${attendance === 1 ? '' : 's'}.`
-            : `Registered active sanitation staff in Ward ${w.ward_number}, ready for field deployment.`
-      };
-    });
+        const evidenceSubmitted = Number(w.evidence_submitted) || 0;
+        const evidenceVerified = Number(w.evidence_verified) || 0;
+        const aiTruthAvg = Number(w.ai_truth_avg) || 0;
+        const verifiedEvidencePct = evidenceSubmitted > 0 ? Math.round((evidenceVerified / evidenceSubmitted) * 100) : 0;
+        const truthScore = aiTruthAvg > 0 ? Math.round(aiTruthAvg) : verifiedEvidencePct;
 
-    // B. REAL COMMUNITIES / ORGANIZATIONS IN ASSIGNED WARD(S)
+        const turnaroundHours = completed > 0 ? Number(Number(w.avg_turnaround_hours || 0).toFixed(1)) : 0;
+        const citizenAvgRating = Number(Number(w.citizen_avg_rating || 0).toFixed(1));
+
+        // Output volume & SLA speed parameter (0 when completed === 0)
+        const volumeNorm = completed > 0 ? Math.round((completed / maxWorkerCompleted) * 100) : 0;
+        const speedNorm =
+          completed > 0
+            ? Math.max(0, Math.min(100, Math.round(100 - Math.max(0, turnaroundHours - 2) * 6)))
+            : 0;
+        const productivityNorm = completed > 0 ? Math.round(volumeNorm * 0.65 + speedNorm * 0.35) : 0;
+
+        const parameters: PerformerAlgorithmParameter[] = [
+          {
+            key: 'completion_rate',
+            label: 'Task Completion Rate',
+            weight_pct: 35,
+            raw_value_label: `${completed} / ${assigned} tasks completed (${completionRate}%)`,
+            normalized_score: completionRate,
+            weighted_contribution: Number((completionRate * 0.35).toFixed(1))
+          },
+          {
+            key: 'evidence_truth',
+            label: 'Verified Evidence & GPS Proof',
+            weight_pct: 25,
+            raw_value_label:
+              aiTruthAvg > 0
+                ? `${evidenceVerified}/${evidenceSubmitted} verified · AI score ${truthScore}%`
+                : `${evidenceVerified} / ${evidenceSubmitted} evidence verified (${truthScore}%)`,
+            normalized_score: truthScore,
+            weighted_contribution: Number((truthScore * 0.25).toFixed(1))
+          },
+          {
+            key: 'geofence_attendance',
+            label: 'GPS Geofence Attendance Accuracy',
+            weight_pct: 20,
+            raw_value_label: `${attendance} / ${attendanceTotal} check-ins verified (${geofenceMatch}%)`,
+            normalized_score: geofenceMatch,
+            weighted_contribution: Number((geofenceMatch * 0.20).toFixed(1))
+          },
+          {
+            key: 'volume_and_sla',
+            label: 'Workload Volume & Turnaround SLA',
+            weight_pct: 20,
+            raw_value_label:
+              completed > 0
+                ? `${completed} completed (max ${maxWorkerCompleted}) · ${turnaroundHours}h avg turnaround`
+                : `0 completed tasks`,
+            normalized_score: productivityNorm,
+            weighted_contribution: Number((productivityNorm * 0.20).toFixed(1))
+          }
+        ];
+
+        const composite = Math.min(
+          100,
+          Math.max(
+            0,
+            Math.round(parameters.reduce((acc, p) => acc + p.weighted_contribution, 0))
+          )
+        );
+
+        const accolade =
+          composite >= 85
+            ? 'Top Field Execution Leader'
+            : composite >= 60
+            ? 'Consistent Ward Cleanliness Performer'
+            : completed > 0 || attendance > 0
+            ? 'Active Ward Field Personnel'
+            : 'Assigned Ward Worker (Awaiting Activity)';
+
+        return {
+          worker_id: w.worker_id,
+          worker_code: w.worker_code,
+          full_name: w.full_name,
+          designation: w.designation,
+          ward_number: Number(w.ward_number),
+          avatar_url: w.avatar_url || undefined,
+          tasks_assigned: assigned,
+          tasks_completed: completed,
+          completion_rate_pct: completionRate,
+          avg_turnaround_hours: turnaroundHours,
+          avg_truth_score_pct: truthScore,
+          attendance_days: attendance,
+          attendance_total: attendanceTotal,
+          evidence_submitted: evidenceSubmitted,
+          evidence_verified: evidenceVerified,
+          citizen_avg_rating: citizenAvgRating,
+          geofence_match_pct: geofenceMatch,
+          composite_score: composite,
+          ai_accolade: accolade,
+          ai_reason:
+            assigned > 0 || attendanceTotal > 0
+              ? `Ward ${w.ward_number}: Completed ${completed}/${assigned} tasks (${completionRate}%), ${attendance}/${attendanceTotal} GPS-verified check-ins (${geofenceMatch}%), ${evidenceVerified}/${evidenceSubmitted} verified proof submissions${turnaroundHours > 0 ? `, avg ${turnaroundHours}h resolution` : ''}.`
+              : `Ward ${w.ward_number}: No work assignments or attendance check-ins recorded yet.`,
+          algorithm_breakdown: {
+            formula_summary: '0.35×Completion Rate + 0.25×Evidence Verification + 0.20×Geofence Attendance + 0.20×Volume & Turnaround',
+            parameters,
+            work_done_details: [
+              { label: 'Tasks Completed / Assigned', value: `${completed} / ${assigned}` },
+              { label: 'Average Turnaround Time', value: completed > 0 ? `${turnaroundHours} hrs` : 'N/A (0 completed)' },
+              { label: 'Verified GPS Check-ins', value: `${attendance} / ${attendanceTotal}` },
+              { label: 'Verified Evidence Submissions', value: `${evidenceVerified} / ${evidenceSubmitted}` },
+              { label: 'Citizen Feedback Rating', value: citizenAvgRating > 0 ? `${citizenAvgRating} / 5.0` : 'No feedback yet' }
+            ]
+          }
+        };
+      })
+      .sort((a, b) => b.composite_score - a.composite_score || b.tasks_completed - a.tasks_completed);
+
+    // B. REAL COMMUNITIES / ORGANIZATIONS IN ASSIGNED WARD(S) — 100% DYNAMIC
     let communitiesList: any[] = [];
     if (isDbConnected()) {
       try {
@@ -1202,8 +1400,23 @@ export class AIAnalyticsService {
             (
               SELECT COUNT(*) FROM community_activities ca
               WHERE ca.community_id = c.id
+            ) as drives_total,
+            (
+              SELECT COUNT(*) FROM community_activities ca
+              WHERE ca.community_id = c.id
                 AND (ca.event_status = 'completed' OR ca.evidence_status = 'verified_complete')
             ) as drives_completed,
+            (
+              SELECT COUNT(*) FROM community_activities ca
+              WHERE ca.community_id = c.id
+                AND ca.evidence_status = 'verified_complete'
+            ) as verified_evidence_count,
+            (
+              SELECT COUNT(*) FROM activity_registrations ar
+              JOIN community_activities ca ON ar.activity_id = ca.id
+              WHERE ca.community_id = c.id
+                AND ar.registration_status <> 'cancelled'
+            ) as total_volunteers_registered,
             (
               SELECT COUNT(*) FROM activity_registrations ar
               JOIN community_activities ca ON ar.activity_id = ca.id
@@ -1213,14 +1426,17 @@ export class AIAnalyticsService {
             (
               SELECT COUNT(*) FROM community_problems cp
               WHERE cp.claimed_by_community_id::text = c.id::text
-                AND cp.status IN ('completed', 'resolved')
+            ) as problems_claimed,
+            (
+              SELECT COUNT(*) FROM community_problems cp
+              WHERE cp.claimed_by_community_id::text = c.id::text
+                AND LOWER(COALESCE(cp.status, '')) IN ('completed', 'resolved')
             ) as problems_resolved
           FROM communities c
           LEFT JOIN profiles p ON c.created_by = p.id
           WHERE COALESCE(c.approval_status, 'approved') = 'approved'
           ${wardNumbers.length > 0 ? `AND c.ward_number = ANY($1::int[])` : ''}
           ORDER BY drives_completed DESC, total_volunteers_attended DESC, c.community_name ASC
-          LIMIT 10
         `;
         const res = wardNumbers.length > 0 ? await pool.query(sql, [wardNumbers]) : await pool.query(sql);
         communitiesList = res.rows || [];
@@ -1229,73 +1445,175 @@ export class AIAnalyticsService {
       }
     }
 
-    const topCommunities: CommunityPerformerSuggestion[] = communitiesList.map((c, idx) => {
-      const drives = Number(c.drives_completed) || 0;
-      const vols = Number(c.total_volunteers_attended) || 0;
-      const resolved = Number(c.problems_resolved) || 0;
-      const rating = drives > 0 ? 4.8 : 4.5;
+    const maxCommDrives = Math.max(1, ...communitiesList.map(c => Number(c.drives_completed) || 0));
+    const maxCommVols = Math.max(1, ...communitiesList.map(c => Number(c.total_volunteers_attended) || 0));
+    const maxCommResolved = Math.max(1, ...communitiesList.map(c => Number(c.problems_resolved) || 0));
 
-      const composite = Math.min(99, Math.max(55, Math.round(50 + drives * 14 + Math.min(25, vols * 2) + resolved * 10)));
-      const accolades = [
-        'Ward Civic Mobilizer & Drive Leader',
-        'Active Community Cleanliness Partner',
-        'Neighborhood Problem-Solving Champion'
-      ];
+    const topCommunities: CommunityPerformerSuggestion[] = communitiesList
+      .map(c => {
+        const drivesTotal = Number(c.drives_total) || 0;
+        const drives = Number(c.drives_completed) || 0;
+        const verifiedEv = Number(c.verified_evidence_count) || 0;
+        const volsReg = Number(c.total_volunteers_registered) || 0;
+        const vols = Number(c.total_volunteers_attended) || 0;
+        const problemsClaimed = Number(c.problems_claimed) || 0;
+        const resolved = Number(c.problems_resolved) || 0;
 
-      return {
-        community_id: c.community_id,
-        community_name: c.community_name,
-        head_name: c.head_name || 'Community Leader',
-        ward_number: Number(c.ward_number),
-        drives_completed: drives,
-        total_volunteers_attended: vols,
-        ward_problems_resolved: resolved,
-        avg_satisfaction_rating: rating,
-        composite_score: composite,
-        ai_accolade: accolades[idx % accolades.length],
-        ai_reason:
-          drives > 0
-            ? `Ward ${c.ward_number}: Completed ${drives} verified cleanliness drive${drives === 1 ? '' : 's'} with ${vols} verified citizen volunteer${vols === 1 ? '' : 's'} and ${resolved} ward problem${resolved === 1 ? '' : 's'} solved.`
-            : `Verified registered partner organization in Ward ${c.ward_number} led by ${c.head_name}.`
-      };
-    });
+        // Real turnout-based score on 0–5 scale (0 if no registrations yet)
+        const turnoutRatio = volsReg > 0 ? vols / volsReg : 0;
+        const driveCompletionRatio = drivesTotal > 0 ? drives / drivesTotal : 0;
+        const rating =
+          volsReg > 0 || drivesTotal > 0
+            ? Number((Math.min(5, (turnoutRatio * 3.0) + (driveCompletionRatio * 2.0))).toFixed(1))
+            : 0;
 
-    // C. REAL CITIZENS IN ASSIGNED WARD(S) (Privacy-preserving initials)
+        const driveNorm = drives > 0 ? Math.round(((drives / maxCommDrives) * 0.6 + driveCompletionRatio * 0.4) * 100) : 0;
+        const volNorm = vols > 0 ? Math.round(((vols / maxCommVols) * 0.6 + turnoutRatio * 0.4) * 100) : 0;
+        const problemNorm = resolved > 0 ? Math.round((resolved / maxCommResolved) * 100) : 0;
+        const evidenceNorm = drivesTotal > 0 ? Math.round((verifiedEv / drivesTotal) * 100) : 0;
+
+        const parameters: PerformerAlgorithmParameter[] = [
+          {
+            key: 'drives_completed',
+            label: 'Completed Cleanliness Drives',
+            weight_pct: 35,
+            raw_value_label: `${drives} / ${drivesTotal} drives completed (cohort max ${maxCommDrives})`,
+            normalized_score: driveNorm,
+            weighted_contribution: Number((driveNorm * 0.35).toFixed(1))
+          },
+          {
+            key: 'volunteer_turnout',
+            label: 'Volunteer Attendance & Turnout',
+            weight_pct: 30,
+            raw_value_label: `${vols} present / ${volsReg} registered volunteers`,
+            normalized_score: volNorm,
+            weighted_contribution: Number((volNorm * 0.30).toFixed(1))
+          },
+          {
+            key: 'problems_resolved',
+            label: 'Adopted Ward Problems Resolved',
+            weight_pct: 20,
+            raw_value_label: `${resolved} / ${problemsClaimed} claimed problems solved`,
+            normalized_score: problemNorm,
+            weighted_contribution: Number((problemNorm * 0.20).toFixed(1))
+          },
+          {
+            key: 'verified_evidence',
+            label: 'Post-Drive Photo Proof Verification',
+            weight_pct: 15,
+            raw_value_label: `${verifiedEv} / ${drivesTotal} drives evidence-verified`,
+            normalized_score: evidenceNorm,
+            weighted_contribution: Number((evidenceNorm * 0.15).toFixed(1))
+          }
+        ];
+
+        const composite = Math.min(
+          100,
+          Math.max(0, Math.round(parameters.reduce((acc, p) => acc + p.weighted_contribution, 0)))
+        );
+
+        const accolade =
+          composite >= 80
+            ? 'Ward Civic Mobilizer & Drive Leader'
+            : drives > 0 || vols > 0
+            ? 'Active Community Cleanliness Partner'
+            : 'Registered Ward Partner Organization';
+
+        return {
+          community_id: c.community_id,
+          community_name: c.community_name,
+          head_name: c.head_name || 'Community Leader',
+          ward_number: Number(c.ward_number),
+          drives_completed: drives,
+          drives_total: drivesTotal,
+          total_volunteers_attended: vols,
+          total_volunteers_registered: volsReg,
+          ward_problems_resolved: resolved,
+          ward_problems_claimed: problemsClaimed,
+          avg_satisfaction_rating: rating,
+          composite_score: composite,
+          ai_accolade: accolade,
+          ai_reason:
+            drivesTotal > 0 || problemsClaimed > 0
+              ? `Ward ${c.ward_number}: Completed ${drives}/${drivesTotal} drives with ${vols}/${volsReg} present volunteers and solved ${resolved}/${problemsClaimed} adopted ward problem${problemsClaimed === 1 ? '' : 's'}.`
+              : `Registered approved community in Ward ${c.ward_number} led by ${c.head_name}. No drives recorded yet.`,
+          algorithm_breakdown: {
+            formula_summary: '0.35×Completed Drives + 0.30×Volunteer Turnout + 0.20×Ward Problems Solved + 0.15×Verified Evidence',
+            parameters,
+            work_done_details: [
+              { label: 'Completed / Total Drives', value: `${drives} / ${drivesTotal}` },
+              { label: 'Volunteers Attended / Registered', value: `${vols} / ${volsReg}` },
+              { label: 'Adopted Problems Resolved / Claimed', value: `${resolved} / ${problemsClaimed}` },
+              { label: 'Verified Post-Drive Evidence', value: `${verifiedEv} / ${drivesTotal}` },
+              { label: 'Turnout Performance Rating', value: rating > 0 ? `${rating} / 5.0` : 'No activity yet' }
+            ]
+          }
+        };
+      })
+      .sort((a, b) => b.composite_score - a.composite_score || b.drives_completed - a.drives_completed);
+
+    // C. REAL CITIZENS IN ASSIGNED WARD(S) — 100% DYNAMIC (Privacy-preserving initials)
     let citizenRows: any[] = [];
     if (isDbConnected()) {
       try {
         const sql = `
           WITH ward_complaints AS (
-            SELECT citizen_id, ward_number, COUNT(*) as complaints_cnt
+            SELECT
+              citizen_id,
+              ward_number,
+              COUNT(*) as complaints_cnt,
+              COUNT(*) FILTER (
+                WHERE LOWER(COALESCE(status, '')) IN ('resolved_awaiting_verification', 'closed', 'resolved', 'completed')
+              ) as resolved_cnt
             FROM complaints
             WHERE citizen_id IS NOT NULL
-              AND status <> 'rejected'
+              AND LOWER(COALESCE(status, '')) <> 'rejected'
               ${wardNumbers.length > 0 ? `AND ward_number = ANY($1::int[])` : ''}
             GROUP BY citizen_id, ward_number
           ),
           ward_events AS (
-            SELECT ar.citizen_id, ca.ward_number, COUNT(*) as events_cnt
+            SELECT
+              ar.citizen_id,
+              ca.ward_number,
+              COUNT(*) as events_cnt,
+              COUNT(*) FILTER (WHERE LOWER(COALESCE(ar.attendance_status, '')) = 'present') as present_cnt
             FROM activity_registrations ar
             JOIN community_activities ca ON ca.id = ar.activity_id
-            WHERE ar.registration_status <> 'cancelled'
+            WHERE COALESCE(ar.registration_status, '') <> 'cancelled'
               ${wardNumbers.length > 0 ? `AND ca.ward_number = ANY($1::int[])` : ''}
             GROUP BY ar.citizen_id, ca.ward_number
           ),
+          ward_feedback AS (
+            SELECT
+              cf.citizen_id,
+              c.ward_number,
+              COUNT(*) as feedback_cnt
+            FROM complaint_feedback cf
+            JOIN complaints c ON c.id = cf.complaint_id
+            WHERE cf.citizen_id IS NOT NULL
+              ${wardNumbers.length > 0 ? `AND c.ward_number = ANY($1::int[])` : ''}
+            GROUP BY cf.citizen_id, c.ward_number
+          ),
           combined AS (
             SELECT
-              COALESCE(wc.citizen_id, we.citizen_id) as citizen_id,
-              COALESCE(wc.ward_number, we.ward_number) as ward_number,
+              COALESCE(wc.citizen_id, we.citizen_id, wf.citizen_id) as citizen_id,
+              COALESCE(wc.ward_number, we.ward_number, wf.ward_number) as ward_number,
               COALESCE(wc.complaints_cnt, 0) as valid_complaints_count,
-              COALESCE(we.events_cnt, 0) as events_attended_count
+              COALESCE(wc.resolved_cnt, 0) as resolved_complaints_count,
+              COALESCE(we.events_cnt, 0) as events_attended_count,
+              COALESCE(we.present_cnt, 0) as events_present_count,
+              COALESCE(wf.feedback_cnt, 0) as feedback_given_count
             FROM ward_complaints wc
             FULL OUTER JOIN ward_events we
               ON wc.citizen_id = we.citizen_id AND wc.ward_number = we.ward_number
+            FULL OUTER JOIN ward_feedback wf
+              ON COALESCE(wc.citizen_id, we.citizen_id) = wf.citizen_id
+             AND COALESCE(wc.ward_number, we.ward_number) = wf.ward_number
           )
           SELECT cb.*, COALESCE(p.full_name, 'Citizen Volunteer') as full_name
           FROM combined cb
           LEFT JOIN profiles p ON p.id = cb.citizen_id
-          ORDER BY (cb.events_attended_count * 3 + cb.valid_complaints_count * 2) DESC
-          LIMIT 10
+          ORDER BY (cb.events_present_count * 4 + cb.events_attended_count * 2 + cb.valid_complaints_count * 2 + cb.feedback_given_count) DESC
         `;
         const res = wardNumbers.length > 0 ? await pool.query(sql, [wardNumbers]) : await pool.query(sql);
         citizenRows = res.rows || [];
@@ -1304,27 +1622,101 @@ export class AIAnalyticsService {
       }
     }
 
-    const topCitizens: CitizenPerformerSuggestion[] = citizenRows.map((row, idx) => {
-      const eventsCount = Number(row.events_attended_count) || 0;
-      const complaintsCount = Number(row.valid_complaints_count) || 0;
-      const composite = Math.min(99, Math.max(60, 58 + eventsCount * 9 + complaintsCount * 5));
-      const badges = [
-        'Vigilant Ward Swachh Champion',
-        'Active Neighborhood Civic Steward',
-        'Proactive Cleanliness Watchdog'
-      ];
+    const maxCitEvents = Math.max(1, ...citizenRows.map(r => Number(r.events_attended_count) || 0));
+    const maxCitComplaints = Math.max(1, ...citizenRows.map(r => Number(r.valid_complaints_count) || 0));
+    const maxCitFeedback = Math.max(1, ...citizenRows.map(r => Number(r.feedback_given_count) || 0));
 
-      return {
-        citizen_id: row.citizen_id,
-        alias_display: `Ward ${row.ward_number} Citizen #${idx + 1} (${initialsFromName(row.full_name)})`,
-        ward_number: Number(row.ward_number),
-        events_attended_count: eventsCount,
-        valid_complaints_count: complaintsCount,
-        composite_score: composite,
-        ai_badge: badges[idx % badges.length],
-        ai_reason: `Participated in ${eventsCount} cleanliness drive${eventsCount === 1 ? '' : 's'} and submitted ${complaintsCount} verified civic cleanliness report${complaintsCount === 1 ? '' : 's'} in Ward ${row.ward_number}.`
-      };
-    });
+    const topCitizens: CitizenPerformerSuggestion[] = citizenRows
+      .map((row, idx) => {
+        const eventsCount = Number(row.events_attended_count) || 0;
+        const eventsPresent = Number(row.events_present_count) || 0;
+        const complaintsCount = Number(row.valid_complaints_count) || 0;
+        const resolvedCount = Number(row.resolved_complaints_count) || 0;
+        const feedbackCount = Number(row.feedback_given_count) || 0;
+
+        const driveNorm =
+          eventsCount > 0
+            ? Math.round(((eventsCount / maxCitEvents) * 0.55 + (eventsPresent / eventsCount) * 0.45) * 100)
+            : 0;
+        const reportNorm =
+          complaintsCount > 0
+            ? Math.round(((complaintsCount / maxCitComplaints) * 0.65 + (resolvedCount / complaintsCount) * 0.35) * 100)
+            : 0;
+        const feedbackNorm =
+          feedbackCount > 0 || eventsPresent > 0
+            ? Math.round(
+                (maxCitFeedback > 0 && feedbackCount > 0 ? (feedbackCount / maxCitFeedback) * 60 : 0) +
+                (eventsCount > 0 ? (eventsPresent / eventsCount) * 40 : 0)
+              )
+            : 0;
+
+        const parameters: PerformerAlgorithmParameter[] = [
+          {
+            key: 'drive_participation',
+            label: 'Cleanliness Drive Participation',
+            weight_pct: 40,
+            raw_value_label: `${eventsPresent} present / ${eventsCount} drive registrations`,
+            normalized_score: driveNorm,
+            weighted_contribution: Number((driveNorm * 0.40).toFixed(1))
+          },
+          {
+            key: 'verified_reporting',
+            label: 'Verified Civic Problem Reports',
+            weight_pct: 35,
+            raw_value_label: `${complaintsCount} valid reports (${resolvedCount} resolved)`,
+            normalized_score: reportNorm,
+            weighted_contribution: Number((reportNorm * 0.35).toFixed(1))
+          },
+          {
+            key: 'verification_feedback',
+            label: 'Feedback & Attendance Consistency',
+            weight_pct: 25,
+            raw_value_label: `${feedbackCount} resolution feedback${feedbackCount === 1 ? '' : 's'} submitted`,
+            normalized_score: feedbackNorm,
+            weighted_contribution: Number((feedbackNorm * 0.25).toFixed(1))
+          }
+        ];
+
+        const composite = Math.min(
+          100,
+          Math.max(0, Math.round(parameters.reduce((acc, p) => acc + p.weighted_contribution, 0)))
+        );
+
+        const badge =
+          composite >= 80
+            ? 'Vigilant Ward Swachh Champion'
+            : composite >= 50
+            ? 'Active Neighborhood Civic Steward'
+            : 'Contributing Ward Citizen';
+
+        return {
+          citizen_id: row.citizen_id,
+          alias_display: `Ward ${row.ward_number} Citizen #${idx + 1} (${initialsFromName(row.full_name)})`,
+          ward_number: Number(row.ward_number),
+          events_attended_count: eventsCount,
+          events_present_count: eventsPresent,
+          valid_complaints_count: complaintsCount,
+          resolved_complaints_count: resolvedCount,
+          feedback_given_count: feedbackCount,
+          composite_score: composite,
+          ai_badge: badge,
+          ai_reason: `Ward ${row.ward_number}: ${eventsCount} drive registration${eventsCount === 1 ? '' : 's'} (${eventsPresent} present), ${complaintsCount} valid complaint${complaintsCount === 1 ? '' : 's'} (${resolvedCount} resolved), and ${feedbackCount} citizen feedback submission${feedbackCount === 1 ? '' : 's'}.`,
+          algorithm_breakdown: {
+            formula_summary: '0.40×Drive Participation + 0.35×Verified Civic Reports + 0.25×Feedback & Verification',
+            parameters,
+            work_done_details: [
+              { label: 'Drives Registered / Present', value: `${eventsCount} / ${eventsPresent}` },
+              { label: 'Valid Complaints / Resolved', value: `${complaintsCount} / ${resolvedCount}` },
+              { label: 'Citizen Feedback Submitted', value: feedbackCount }
+            ]
+          }
+        };
+      })
+      .sort((a, b) => b.composite_score - a.composite_score || b.events_attended_count - a.events_attended_count)
+      .map((row, sortedIdx) => ({
+        ...row,
+        alias_display: row.alias_display.replace(/#\d+/, `#${sortedIdx + 1}`)
+      }));
 
     return {
       ward_numbers: wardNumbers,
@@ -1345,34 +1737,74 @@ export class AIAnalyticsService {
   }> {
     const wardNumbers = normalizeWards(wardInput);
 
-    let complaints: any[] = [];
+    let dbComplaints: any[] = [];
     if (isDbConnected()) {
       try {
         const res = wardNumbers.length > 0
           ? await pool.query(
-              `SELECT id, category_name, ward_number, address, landmark, latitude, longitude, status, is_urgent, created_at, resolved_at
+              `SELECT id, complaint_number, category_name, ward_number, address, landmark, latitude, longitude, status, is_urgent, COALESCE(reopen_count, 0) as reopen_count, created_at, resolved_at
                FROM complaints
                WHERE ward_number = ANY($1::int[])
                ORDER BY created_at DESC`,
               [wardNumbers]
             )
           : await pool.query(
-              `SELECT id, category_name, ward_number, address, landmark, latitude, longitude, status, is_urgent, created_at, resolved_at
+              `SELECT id, complaint_number, category_name, ward_number, address, landmark, latitude, longitude, status, is_urgent, COALESCE(reopen_count, 0) as reopen_count, created_at, resolved_at
                FROM complaints
                ORDER BY created_at DESC`
             );
-        complaints = res.rows || [];
+        dbComplaints = res.rows || [];
       } catch (err) {
         console.warn('[AIAnalyticsService] DB chronic hotspots read failed:', err);
       }
     }
 
-    if (complaints.length === 0) {
-      complaints = (store.complaints || []).filter(c => {
-        const wn = Number(c.location?.ward_number || (c as any).ward_number || 0);
-        return wardNumbers.length === 0 || wardNumbers.includes(wn);
-      });
+    // Merge PostgreSQL complaints with in-memory store.complaints so live/recent reopen & new complaints appear immediately
+    const mergedMap = new Map<string, any>();
+    for (const c of dbComplaints) {
+      const key = String(c.complaint_number || c.id);
+      mergedMap.set(key, { ...c, reopen_count: Number(c.reopen_count || 0) });
     }
+    for (const sc of store.complaints || []) {
+      const wn = Number(sc.location?.ward_number || (sc as any).ward_number || 0);
+      if (wardNumbers.length > 0 && !wardNumbers.includes(wn)) continue;
+      const key = String(sc.complaint_number || sc.id);
+      const prev = mergedMap.get(key);
+      if (prev) {
+        const hasPendingReopen =
+          String(sc.status || '').toLowerCase() === 'reopened' ||
+          Boolean(sc.reopen_request && sc.reopen_request.status === 'pending');
+        mergedMap.set(key, {
+          ...prev,
+          status: sc.status || prev.status,
+          reopen_count: Math.max(
+            Number(prev.reopen_count || 0),
+            Number((sc as any).reopen_count || 0),
+            hasPendingReopen ? 1 : 0
+          )
+        });
+      } else {
+        mergedMap.set(key, {
+          id: sc.id,
+          complaint_number: sc.complaint_number,
+          category_name: sc.category_name,
+          ward_number: wn,
+          address: sc.location?.address,
+          landmark: sc.location?.landmark,
+          latitude: sc.location?.latitude,
+          longitude: sc.location?.longitude,
+          status: sc.status,
+          is_urgent: sc.is_urgent,
+          reopen_count: Math.max(
+            Number((sc as any).reopen_count || 0),
+            sc.reopen_request && sc.reopen_request.status === 'pending' ? 1 : 0
+          ),
+          created_at: sc.submitted_at,
+          resolved_at: sc.resolved_at
+        });
+      }
+    }
+    const complaints = Array.from(mergedMap.values());
 
     // Cluster real complaints strictly within assigned ward(s)
     interface ClusterAcc {

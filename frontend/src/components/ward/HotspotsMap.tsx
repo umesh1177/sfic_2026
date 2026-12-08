@@ -22,6 +22,7 @@ import { Language, translations } from '../../i18n/translations.js';
 import { ComplaintDetailsModal } from './ComplaintDetailsModal.js';
 import { OFFICIAL_NAVSARI_WARDS_GEOJSON } from '../../config/mapConfig.js';
 import { getCategoryColor } from './categoryColors.js';
+import { getWardLandmarks, createGeographicLandmarkIcon } from '../../config/wardLandmarks.js';
 
 interface HotspotsMapProps {
   ward?: number;
@@ -887,10 +888,10 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
               key={`ward-map-${ward}`}
               center={wardCenterCoords}
               zoom={15}
-              minZoom={11}
+              minZoom={13}
               maxZoom={19}
               scrollWheelZoom={true}
-              style={{ height: '100%', minHeight: '380px', width: '100%' }}
+              style={{ height: '100%', minHeight: '380px', width: '100%', background: '#f8fafc' }}
               className="z-0"
             >
               <TileLayer
@@ -898,7 +899,7 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
               />
 
-              {/* Mask outside areas + highlight ONLY the Officer's Assigned Ward Map Area */}
+              {/* Crisp Ward-Only Cutout (No blurry outer map) + Highlighted Areas, Roads & Circles */}
               {assignedWardPolygon.length >= 3 && (
                 <>
                   <Polygon
@@ -908,8 +909,8 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                     pathOptions={{
                       color: 'transparent',
                       weight: 0,
-                      fillColor: '#f1f5f9',
-                      fillOpacity: 0.88
+                      fillColor: '#f8fafc',
+                      fillOpacity: 1
                     }}
                   />
                   <Polygon
@@ -918,13 +919,23 @@ export const HotspotsMap: React.FC<HotspotsMapProps> = ({ ward = 3, lang = 'en' 
                     interactive={false}
                     pathOptions={{
                       color: '#095c54',
-                      weight: 3,
+                      weight: 3.5,
                       fillColor: '#10b981',
-                      fillOpacity: 0.05
+                      fillOpacity: 0.04
                     }}
                   />
                 </>
               )}
+
+              {getWardLandmarks(ward).map((lm, lmIdx) => (
+                <Marker
+                  key={`ward-lm-${ward}-${lmIdx}`}
+                  position={[lm.lat, lm.lng]}
+                  icon={createGeographicLandmarkIcon(lm)}
+                  interactive={false}
+                  zIndexOffset={100}
+                />
+              ))}
 
               <WardViewportController
                 ward={ward}

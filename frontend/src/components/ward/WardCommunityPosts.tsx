@@ -23,6 +23,7 @@ import {
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { CommunityRecognitionPost, RecognitionComment } from '../../types/index.js';
 import { PostDriveCompletionModal, CompletedDriveForPost } from './PostDriveCompletionModal.js';
 
@@ -95,6 +96,10 @@ export const WardCommunityPosts: React.FC = () => {
   useEffect(() => {
     fetchPosts();
   }, []);
+
+  useRealtimeRefresh(['posts', 'communities', 'drives', 'notifications'], () => {
+    fetchPosts();
+  });
 
   // Handle Like
   const handleLike = async (postId: string) => {

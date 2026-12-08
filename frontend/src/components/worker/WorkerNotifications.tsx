@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { Language } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { AppNotification } from '../../types/index.js';
 
 interface WorkerNotificationsProps {
@@ -44,6 +45,10 @@ export const WorkerNotifications: React.FC<WorkerNotificationsProps> = ({
   useEffect(() => {
     fetchNotifications();
   }, []);
+
+  useRealtimeRefresh(['notifications', 'assignments', 'complaints', 'evidence', 'workers'], () => {
+    fetchNotifications();
+  });
 
   const handleMarkRead = async (id: string) => {
     try {

@@ -412,16 +412,30 @@ export class WardOfficerController {
       await DbRepository.syncWardOfficersFromDb().catch(() => { });
 
       const officerWards = WardOfficerController.resolveOfficerWards(req);
-      const wardNum = officerWards[0] || 3;
+      const requestedWardParam = req.query.ward ? Number(req.query.ward) : null;
+      const scopedWards =
+        requestedWardParam && !isNaN(requestedWardParam) && officerWards.includes(requestedWardParam)
+          ? [requestedWardParam]
+          : officerWards;
+      const wardNum = scopedWards[0] || officerWards[0] || 3;
 
-      // Merge live PostgreSQL complaints with in-memory store
+      // Merge live PostgreSQL complaints with in-memory store (never drop reopen_request or reopen_count)
       const dbComplaints = await DbRepository.getComplaints({}).catch(() => []);
       const mergedMap = new Map<string, any>();
       for (const sc of (store.complaints || [])) mergedMap.set(sc.id, sc);
-      for (const dc of dbComplaints) mergedMap.set(dc.id, dc);
+      for (const dc of dbComplaints) {
+        const prev = mergedMap.get(dc.id) || (store.complaints || []).find(c => c.complaint_number === dc.complaint_number);
+        mergedMap.set(dc.id, prev ? {
+          ...prev,
+          ...dc,
+          location: { ...(prev.location || {}), ...(dc.location || {}) },
+          reopen_request: dc.reopen_request || prev.reopen_request,
+          reopen_count: Math.max(Number(dc.reopen_count || 0), Number(prev.reopen_count || 0))
+        } : dc);
+      }
       const allComplaints = Array.from(mergedMap.values());
 
-      const wardComplaints = allComplaints.filter(c => officerWards.includes(Number(c.location?.ward_number || 3)));
+      const wardComplaints = allComplaints.filter(c => scopedWards.includes(Number(c.location?.ward_number || 3)));
 
       const total = wardComplaints.length;
       const newCount = wardComplaints.filter(c => c.status === 'submitted').length;
@@ -2410,449 +2424,809 @@ export class WardOfficerController {
   // =========================================================================
   // 8B. Team Management (Form Units, Temporary Leadership, DB Persistence)
   // =========================================================================
-  public static async getTeams(req: AuthenticatedRequest, res: Response): Promise<void> {
-    try {
-      const officerWards = WardOfficerController.resolveOfficerWards(req);
-      const targetWard = officerWards[0] || 12;
+  private static async computeEnrichedWardTeams(req: AuthenticatedRequest): Promise<any[]> {
+    const officerWards = WardOfficerController.resolveOfficerWards(req);
+    const requestedWard = Number(req.query.ward_number || req.query.ward || 0);
+    const activeWards =
+      requestedWard > 0 && officerWards.includes(requestedWard)
+        ? [requestedWard]
+        : officerWards;
+    const targetWard = activeWards[0] || 12;
 
-      const [dbTeams, allWorkers] = await Promise.all([
-        DbRepository.getTeamsList().catch(() => []),
-        DbRepository.getWorkersList({}).catch(() => [])
-      ]);
-      const mergedTeams = [...dbTeams, ...(store.teams || []).filter(st => !dbTeams.some((dt: any) => dt.id === st.id))];
+    const [dbTeams, allWorkers, dbComplaints] = await Promise.all([
+      DbRepository.getTeamsList().catch(() => []),
+      DbRepository.getWorkersList({}).catch(() => []),
+      DbRepository.getComplaints({}).catch(() => [])
+    ]);
 
-      // Filter teams for current officer ward if available, otherwise return all
-      const wardSpecificTeams = mergedTeams.filter((t: any) => officerWards.includes(Number(t.ward_number || 12)));
-      const candidateTeams = wardSpecificTeams.length > 0 ? wardSpecificTeams : mergedTeams;
+    const mergedTeams = [
+      ...dbTeams,
+      ...(store.teams || []).filter(st => !dbTeams.some((dt: any) => dt.id === st.id))
+    ];
+    const wardSpecificTeams = mergedTeams.filter((t: any) =>
+      activeWards.includes(Number(t.ward_number || targetWard))
+    );
+    const rawCandidateTeams = wardSpecificTeams.length > 0 ? wardSpecificTeams : mergedTeams;
 
-      // Query database assignments to merge with memory store
-      let dbAssignments: any[] = [];
-      if (isDbConnected()) {
-        try {
-          const assRes = await pool.query('SELECT * FROM work_assignments ORDER BY created_at DESC');
-          dbAssignments = assRes.rows;
-        } catch { }
-      }
-      const allAssignments = [
-        ...dbAssignments,
-        ...(store.workAssignments || []).filter(sa => !dbAssignments.some(da => da.id === sa.id))
-      ];
+    // Deduplicate duplicate seeded/bootstrap teams (e.g. squad-w12-01 + team-1795626291428 sharing name & ward),
+    // preferring the row whose worker_ids resolve against real worker_profiles and keeping alias_ids so assignments stay linked.
+    const resolveRawIds = (t: any): string[] =>
+      Array.isArray(t.worker_ids)
+        ? t.worker_ids.map(String)
+        : (typeof t.worker_ids === 'string'
+          ? (() => { try { return JSON.parse(t.worker_ids).map(String); } catch { return []; } })()
+          : []);
 
-      const activeAssignments = allAssignments.filter(a =>
-        ['assigned', 'in_progress', 'pending_review', 'under_review', 'action_required'].includes(a.status?.toLowerCase())
-      );
-      const completedAssignments = allAssignments.filter(a =>
-        ['completed', 'verified', 'closed', 'verified_complete'].includes(a.status?.toLowerCase())
-      );
+    const workerLookupTokens = new Set<string>();
+    for (const w of allWorkers) {
+      if (w.id) workerLookupTokens.add(String(w.id));
+      if (w.user_id) workerLookupTokens.add(String(w.user_id));
+    }
 
-      const dbComplaints = await DbRepository.getComplaints({}).catch(() => []);
-      const allComplaints = [...dbComplaints, ...(store.complaints || []).filter(sc => !dbComplaints.some(dc => dc.id === sc.id))];
-      const activeComplaints = allComplaints.filter(c =>
-        !['resolved', 'closed', 'rejected', 'verified_complete'].includes(c.status?.toLowerCase())
-      );
-      const solvedComplaints = allComplaints.filter(c =>
-        ['resolved', 'closed', 'verified_complete'].includes(c.status?.toLowerCase())
-      );
-
-      const todayStr = new Date().toISOString().split('T')[0];
-
-      // Comprehensive Navsari Ward Geographical reference registry
-      const WARD_GEO_CONFIG: Record<number, {
-        name: string;
-        center: [number, number];
-        depot: { name: string; address: string; lat: number; lng: number };
-        fieldSites: Array<{ name: string; address: string; lat: number; lng: number }>;
-      }> = {
-        1: {
-          name: 'Ward 1 - Lunsikui & Tower Road',
-          center: [20.9475, 72.9275],
-          depot: { name: 'Tower Road Civic Depot & Hub', address: 'Tower Road Civic Compound, Ward 1, Navsari', lat: 20.9460, lng: 72.9260 },
-          fieldSites: [
-            { name: 'Tower Road Clock Tower Junction', address: 'Clock Tower Circle, Junathana, Navsari', lat: 20.9480, lng: 72.9280 },
-            { name: 'Kabilpore GIDC Road Access Point', address: 'Near Industrial Association Gate, Ward 1', lat: 20.9490, lng: 72.9270 }
-          ]
-        },
-        2: {
-          name: 'Ward 2 - Station Road & Fuwara',
-          center: [20.9475, 72.9425],
-          depot: { name: 'Station Road Ward Sub-Center', address: 'Opposite Navsari Railway Station Platform 1, Navsari', lat: 20.9465, lng: 72.9415 },
-          fieldSites: [
-            { name: 'Station Road Auto Stand Junction', address: 'Near Railway Station Platform 1 Exit, Ward 2', lat: 20.9480, lng: 72.9430 },
-            { name: 'Golwad Market Square', address: 'Main Golwad Bazar, Ward 2, Navsari', lat: 20.9490, lng: 72.9440 }
-          ]
-        },
-        3: {
-          name: 'Ward 3 - Dudhiya Talao & Ashapuri',
-          center: [20.9325, 72.9275],
-          depot: { name: 'Dudhiya Talao Municipal Depot', address: 'Dudhiya Talao Complex, Ward 3, Navsari', lat: 20.9320, lng: 72.9270 },
-          fieldSites: [
-            { name: 'Dudhiya Talav Lake Promenade', address: 'North Lake Promenade, Opposite Lake View Garden, Dudhiya Talao, Navsari', lat: 20.9312, lng: 72.9284 },
-            { name: 'Ashapuri Mandir Approach Road', address: 'Near North Temple Gate, Ward 3, Navsari', lat: 20.9335, lng: 72.9275 }
-          ]
-        },
-        4: {
-          name: 'Ward 4 - Kaliawadi & Sayaji Road',
-          center: [20.9325, 72.9425],
-          depot: { name: 'Kaliawadi Civic Operations Depot', address: 'Near Sayaji Library, Kaliawadi, Ward 4', lat: 20.9315, lng: 72.9415 },
-          fieldSites: [
-            { name: 'Sayaji Library Road Promenade', address: 'Near Library Reading Garden, Ward 4', lat: 20.9330, lng: 72.9430 },
-            { name: 'Lunsikui Sports Complex Perimeter', address: 'Lunsikui Ground East Corner, Ward 4', lat: 20.9340, lng: 72.9440 }
-          ]
-        },
-        5: {
-          name: 'Ward 5 - Jalalpore Gateway & Chhapra',
-          center: [20.9400, 72.9125],
-          depot: { name: 'Jalalpore Civic Operations Depot', address: 'Jalalpore Main Rd, Navsari', lat: 20.9390, lng: 72.9115 },
-          fieldSites: [
-            { name: 'Chhapra Road Commercial Junction', address: 'Near Chhapra Octroi Post, Ward 5', lat: 20.9410, lng: 72.9135 },
-            { name: 'Jalalpore Bus Station Circle', address: 'Near Bus Terminal Entrance, Ward 5', lat: 20.9420, lng: 72.9145 }
-          ]
-        },
-        6: {
-          name: 'Ward 6 - Shantadevi & Vijalpore',
-          center: [20.9400, 72.9575],
-          depot: { name: 'Shantadevi Road Civic Center Depot', address: 'Shantadevi Road Civic Center, Ward 6', lat: 20.9395, lng: 72.9565 },
-          fieldSites: [
-            { name: 'Vijalpore North Crossing', address: 'Opposite State Bank, Vijalpore, Ward 6', lat: 20.9410, lng: 72.9580 },
-            { name: 'Shantadevi Market Point', address: 'Near Municipal Vegetable Market, Ward 6', lat: 20.9420, lng: 72.9590 }
-          ]
-        },
-        7: {
-          name: 'Ward 7 - Gandevi Road & GIDC',
-          center: [20.9175, 72.9450],
-          depot: { name: 'GIDC Sector 2 Municipal Depot', address: 'GIDC Office Sector 2, Navsari', lat: 20.9165, lng: 72.9440 },
-          fieldSites: [
-            { name: 'GIDC Sector 2 Main Gate', address: 'GIDC Estate Main Avenue, Ward 7', lat: 20.9180, lng: 72.9460 },
-            { name: 'Gandevi Road Industrial Approach', address: 'Near Fire Station Sub-Center, Ward 7', lat: 20.9190, lng: 72.9470 }
-          ]
-        },
-        8: {
-          name: 'Ward 8 - Madhumati & Parsi Wad',
-          center: [20.9625, 72.9290],
-          depot: { name: 'Heritage Parsi Vad Sub-Depot', address: 'Heritage Parsi Vad, Ward 8, Navsari', lat: 20.9615, lng: 72.9280 },
-          fieldSites: [
-            { name: 'Madhumati Riverfront Promenade', address: 'Riverfront Walkway, Ward 8', lat: 20.9635, lng: 72.9300 },
-            { name: 'Parsi Wad Heritage Square', address: 'Near Tata Hall, Ward 8', lat: 20.9645, lng: 72.9310 }
-          ]
-        },
-        9: {
-          name: 'Ward 9 - Sandhkuva & Junathana',
-          center: [20.9625, 72.9465],
-          depot: { name: 'Junathana Market Compound Depot', address: 'Junathana Market Compound, Ward 9', lat: 20.9615, lng: 72.9455 },
-          fieldSites: [
-            { name: 'Sandhkuva Circle Commercial Corridor', address: 'Near Sandhkuva Bus Stop, Ward 9', lat: 20.9635, lng: 72.9475 },
-            { name: 'Junathana Fish Market Area', address: 'Market Road East, Ward 9', lat: 20.9645, lng: 72.9485 }
-          ]
-        },
-        10: {
-          name: 'Ward 10 - Vejalpore Extension',
-          center: [20.9225, 72.9600],
-          depot: { name: 'Vejalpore Community Hall Depot', address: 'Vejalpore Community Hall, Ward 10', lat: 20.9215, lng: 72.9590 },
-          fieldSites: [
-            { name: 'Vejalpore East Ring Road', address: 'Near Government High School, Ward 10', lat: 20.9235, lng: 72.9610 },
-            { name: 'Navsari South Bypass Junction', address: 'Bypass Crossing, Ward 10', lat: 20.9245, lng: 72.9620 }
-          ]
-        },
-        11: {
-          name: 'Ward 11 - Sarbhan & Aru Rural Gateway',
-          center: [20.9200, 72.9100],
-          depot: { name: 'Sarbhan Chokdi Ward Operations Depot', address: 'Sarbhan Chokdi Ward Center, Ward 11', lat: 20.9190, lng: 72.9090 },
-          fieldSites: [
-            { name: 'Sarbhan Crossroads Transit Hub', address: 'Near State Transport Stand, Ward 11', lat: 20.9210, lng: 72.9110 },
-            { name: 'Aru Gram Road Corridor', address: 'Aru Village Approach, Ward 11', lat: 20.9220, lng: 72.9120 }
-          ]
-        },
-        12: {
-          name: 'Ward 12 - Mahuva Highway & Chikhli Approach',
-          center: [20.9150, 72.9300],
-          depot: { name: 'Ward 12 Mahuva Highway Depot & Hub', address: 'Mahuva Highway Municipal Depot, Ward 12, Navsari', lat: 20.9160, lng: 72.9320 },
-          fieldSites: [
-            { name: 'Gandevi Road Main Commercial Junction', address: 'Near Tariacolony Help Center, Gandevi Road, Ward 12', lat: 20.9150, lng: 72.9300 },
-            { name: 'Chikhli Approach Highway Road', address: 'Near Highway Bridge Crossing, Ward 12', lat: 20.9135, lng: 72.9290 },
-            { name: 'Tariacolony Residential Ring', address: 'Opposite Community Hall, Tariacolony, Ward 12', lat: 20.9165, lng: 72.9312 }
-          ]
-        },
-        13: {
-          name: 'Ward 13 - Dandi Coastal Corridor',
-          center: [20.9350, 72.8925],
-          depot: { name: 'Dandi Road Heritage Junction Depot', address: 'Dandi Road Heritage Junction, Ward 13', lat: 20.9340, lng: 72.8915 },
-          fieldSites: [
-            { name: 'Dandi Memorial Highway Road', address: 'Near Historical March Milestone, Ward 13', lat: 20.9360, lng: 72.8935 },
-            { name: 'Matwad Creek Crossing', address: 'Near Creek Bridge, Ward 13', lat: 20.9370, lng: 72.8945 }
-          ]
+    const dedupMap = new Map<string, any>();
+    for (const t of rawCandidateTeams) {
+      const wn = Number(t.ward_number || targetWard);
+      const key = `${wn}::${String(t.team_name || t.id).trim().toLowerCase()}`;
+      const matchCount = resolveRawIds(t).filter(id => workerLookupTokens.has(id)).length;
+      const existing = dedupMap.get(key);
+      if (!existing) {
+        dedupMap.set(key, {
+          ...t,
+          _resolvedWorkerCount: matchCount,
+          alias_ids: [String(t.id)]
+        });
+      } else {
+        const mergedAliases = Array.from(new Set([...(existing.alias_ids || []), String(t.id)]));
+        if (matchCount > existing._resolvedWorkerCount || (matchCount === existing._resolvedWorkerCount && !String(t.id).startsWith('squad-'))) {
+          dedupMap.set(key, {
+            ...t,
+            _resolvedWorkerCount: matchCount,
+            alias_ids: mergedAliases
+          });
+        } else {
+          existing.alias_ids = mergedAliases;
         }
+      }
+    }
+    const candidateTeams = Array.from(dedupMap.values());
+
+    let dbAssignments: any[] = [];
+    let dbAssignmentMembers: any[] = [];
+    let dbAttendance: any[] = [];
+    let dbEvidence: any[] = [];
+    let dbFeedback: any[] = [];
+
+    if (isDbConnected()) {
+      const [assRes, memRes, attRes, evRes, fbRes] = await Promise.all([
+        pool.query('SELECT * FROM work_assignments ORDER BY created_at DESC').catch(() => ({ rows: [] })),
+        pool.query('SELECT assignment_id::text as assignment_id, worker_id::text as worker_id FROM work_assignment_members').catch(() => ({ rows: [] })),
+        pool.query('SELECT * FROM worker_attendance ORDER BY COALESCE(attendance_timestamp, created_at) DESC').catch(() => ({ rows: [] })),
+        pool.query('SELECT id, assignment_id::text as assignment_id, submitted_by::text as submitted_by, review_status, status, location_validation_status FROM work_evidence').catch(() => ({ rows: [] })),
+        pool.query('SELECT complaint_id::text as complaint_id, rating, resolution_satisfactory FROM complaint_feedback').catch(() => ({ rows: [] }))
+      ]);
+      dbAssignments = assRes.rows || [];
+      dbAssignmentMembers = memRes.rows || [];
+      dbAttendance = attRes.rows || [];
+      dbEvidence = evRes.rows || [];
+      dbFeedback = fbRes.rows || [];
+    }
+
+    const allAssignments = [
+      ...dbAssignments,
+      ...(store.workAssignments || []).filter(sa => !dbAssignments.some(da => da.id === sa.id))
+    ];
+    const allComplaints = [
+      ...dbComplaints,
+      ...(store.complaints || []).filter(sc => !dbComplaints.some(dc => dc.id === sc.id))
+    ];
+
+    const assignmentMemberMap = new Map<string, Set<string>>();
+    for (const row of dbAssignmentMembers) {
+      const aId = String(row.assignment_id || '');
+      if (!assignmentMemberMap.has(aId)) assignmentMemberMap.set(aId, new Set<string>());
+      assignmentMemberMap.get(aId)!.add(String(row.worker_id));
+    }
+
+    const evidenceByAssignment = new Map<string, number>();
+    for (const ev of dbEvidence) {
+      const aId = String(ev.assignment_id || '');
+      evidenceByAssignment.set(aId, (evidenceByAssignment.get(aId) || 0) + 1);
+    }
+
+    const feedbackByComplaint = new Map<string, number[]>();
+    for (const fb of dbFeedback) {
+      const cId = String(fb.complaint_id || '');
+      if (!feedbackByComplaint.has(cId)) feedbackByComplaint.set(cId, []);
+      if (Number.isFinite(Number(fb.rating))) feedbackByComplaint.get(cId)!.push(Number(fb.rating));
+    }
+
+    const complaintByIdOrNum = new Map<string, any>();
+    for (const c of allComplaints) {
+      if (c.id) complaintByIdOrNum.set(String(c.id), c);
+      if (c.complaint_number) complaintByIdOrNum.set(String(c.complaint_number), c);
+    }
+
+    const toIstDateStr = (val: any): string => {
+      if (!val) return '';
+      const d = new Date(val);
+      if (Number.isNaN(d.getTime())) return '';
+      return d.toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    };
+    const toIstTimeStr = (val: any): string | null => {
+      if (!val) return null;
+      const d = new Date(val);
+      if (Number.isNaN(d.getTime())) return null;
+      return d.toLocaleTimeString('en-IN', {
+        timeZone: 'Asia/Kolkata',
+        hour: '2-digit',
+        minute: '2-digit',
+        hour12: true
+      });
+    };
+
+    const todayIst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+    const nowMs = Date.now();
+
+    const WARD_GEO_CONFIG: Record<number, {
+      name: string;
+      center: [number, number];
+      depot: { name: string; address: string; lat: number; lng: number };
+      fieldSites: Array<{ name: string; address: string; lat: number; lng: number }>;
+    }> = {
+      1: {
+        name: 'Ward 1 - Lunsikui & Tower Road',
+        center: [20.9475, 72.9275],
+        depot: { name: 'Tower Road Civic Hub', address: 'Tower Road Civic Compound, Ward 1, Navsari', lat: 20.9460, lng: 72.9260 },
+        fieldSites: [{ name: 'Clock Tower Circle', address: 'Clock Tower Circle, Junathana, Navsari', lat: 20.9480, lng: 72.9280 }]
+      },
+      2: {
+        name: 'Ward 2 - Station Road & Fuwara',
+        center: [20.9475, 72.9425],
+        depot: { name: 'Station Road Ward Center', address: 'Opposite Navsari Railway Station, Navsari', lat: 20.9465, lng: 72.9415 },
+        fieldSites: [{ name: 'Fuwara & Station Road', address: 'Near Railway Station Platform 1 Exit, Ward 2', lat: 20.9480, lng: 72.9430 }]
+      },
+      3: {
+        name: 'Ward 3 - Dudhiya Talao & Ashapuri',
+        center: [20.9315, 72.9275],
+        depot: { name: 'Dudhiya Talao Municipal Depot', address: 'Dudhiya Talao Complex, Ward 3, Navsari', lat: 20.9320, lng: 72.9270 },
+        fieldSites: [
+          { name: 'Dudhiya Talao Lake Area', address: 'North Lake Promenade, Dudhiya Talao, Ward 3', lat: 20.9312, lng: 72.9284 },
+          { name: 'Ashapuri Mandir Circle', address: 'Near North Temple Gate, Ward 3, Navsari', lat: 20.9292, lng: 72.9245 }
+        ]
+      },
+      4: {
+        name: 'Ward 4 - Kaliawadi & Sayaji Road',
+        center: [20.9325, 72.9425],
+        depot: { name: 'Kaliawadi Civic Depot', address: 'Near Sayaji Library, Kaliawadi, Ward 4', lat: 20.9315, lng: 72.9415 },
+        fieldSites: [{ name: 'Sayaji Library Circle', address: 'Sayaji Road, Ward 4', lat: 20.9330, lng: 72.9430 }]
+      },
+      5: {
+        name: 'Ward 5 - Jalalpore Gateway & Chhapra',
+        center: [20.9400, 72.9125],
+        depot: { name: 'Jalalpore Civic Depot', address: 'Jalalpore Main Rd, Navsari', lat: 20.9390, lng: 72.9115 },
+        fieldSites: [{ name: 'Chhapra Junction', address: 'Chhapra Main Rd, Ward 5', lat: 20.9410, lng: 72.9135 }]
+      },
+      6: {
+        name: 'Ward 6 - Shantadevi & Vijalpore',
+        center: [20.9400, 72.9575],
+        depot: { name: 'Shantadevi Civic Depot', address: 'Shantadevi Road Civic Center, Ward 6', lat: 20.9395, lng: 72.9565 },
+        fieldSites: [{ name: 'Vijalpore Crossing', address: 'Opposite SBI, Vijalpore, Ward 6', lat: 20.9410, lng: 72.9580 }]
+      },
+      7: {
+        name: 'Ward 7 - Gandevi Road & GIDC',
+        center: [20.9175, 72.9450],
+        depot: { name: 'GIDC Sector 2 Depot', address: 'GIDC Office Sector 2, Navsari', lat: 20.9165, lng: 72.9440 },
+        fieldSites: [{ name: 'GIDC Sector 2 Circle', address: 'GIDC Main Avenue, Ward 7', lat: 20.9180, lng: 72.9460 }]
+      },
+      8: {
+        name: 'Ward 8 - Madhumati & Parsi Wad',
+        center: [20.9625, 72.9290],
+        depot: { name: 'Parsi Vad Depot', address: 'Heritage Parsi Vad, Ward 8, Navsari', lat: 20.9615, lng: 72.9280 },
+        fieldSites: [{ name: 'Madhumati Riverfront', address: 'Riverfront Walkway, Ward 8', lat: 20.9635, lng: 72.9300 }]
+      },
+      9: {
+        name: 'Ward 9 - Sandhkuva & Junathana',
+        center: [20.9625, 72.9465],
+        depot: { name: 'Junathana Market Depot', address: 'Junathana Market Compound, Ward 9', lat: 20.9615, lng: 72.9455 },
+        fieldSites: [{ name: 'Sandhkuva Circle', address: 'Sandhkuva Bus Stop, Ward 9', lat: 20.9635, lng: 72.9475 }]
+      },
+      10: {
+        name: 'Ward 10 - Vejalpore Extension',
+        center: [20.9225, 72.9600],
+        depot: { name: 'Vejalpore Community Depot', address: 'Vejalpore Community Hall, Ward 10', lat: 20.9215, lng: 72.9590 },
+        fieldSites: [{ name: 'Vejalpore Ring Road', address: 'Vejalpore East Ring Road, Ward 10', lat: 20.9235, lng: 72.9610 }]
+      },
+      11: {
+        name: 'Ward 11 - Sarbhan & Aru',
+        center: [20.9200, 72.9100],
+        depot: { name: 'Sarbhan Chokdi Depot', address: 'Sarbhan Chokdi Ward Center, Ward 11', lat: 20.9190, lng: 72.9090 },
+        fieldSites: [{ name: 'Sarbhan Crossroads', address: 'State Transport Stand, Ward 11', lat: 20.9210, lng: 72.9110 }]
+      },
+      12: {
+        name: 'Ward 12 - Eru Char Rasta & NAU',
+        center: [20.9015, 72.9225],
+        depot: { name: 'Eru Char Rasta Civic Depot', address: 'Eru Char Rasta, Ward 12, Navsari', lat: 20.9035, lng: 72.9195 },
+        fieldSites: [
+          { name: 'Eru Char Rasta Circle', address: 'Near NAU Gate, Eru Char Rasta, Ward 12', lat: 20.9035, lng: 72.9195 },
+          { name: 'Tariacolony Area', address: 'Tariacolony Ring, Ward 12', lat: 20.9062, lng: 72.9295 },
+          { name: 'Mahuva Highway Approach', address: 'Mahuva Highway Road, Ward 12', lat: 20.8935, lng: 72.9285 }
+        ]
+      },
+      13: {
+        name: 'Ward 13 - Dandi Coastal Corridor',
+        center: [20.9295, 72.8915],
+        depot: { name: 'Dandi Road Depot', address: 'Dandi Road Heritage Junction, Ward 13', lat: 20.9340, lng: 72.8915 },
+        fieldSites: [{ name: 'Dandi Coastal Road', address: 'Near March Milestone, Ward 13', lat: 20.9295, lng: 72.8885 }]
+      }
+    };
+
+    const TEAM_PIN_COLORS = [
+      '#095c54',
+      '#2563eb',
+      '#d97706',
+      '#7c3aed',
+      '#db2777',
+      '#0891b2',
+      '#16a34a',
+      '#dc2626'
+    ];
+
+    const ACTIVE_STATUSES = new Set(['assigned', 'in_progress', 'pending_review', 'under_review', 'action_required', 'reopened']);
+    const RESOLVED_STATUSES = new Set(['completed', 'verified', 'closed', 'verified_complete', 'resolved', 'resolved_awaiting_verification']);
+
+    return candidateTeams.map((team: any, index: number) => {
+      const teamWardNum = Number(team.ward_number || targetWard || 12);
+      const wardConfig = WARD_GEO_CONFIG[teamWardNum] || {
+        name: `Ward ${teamWardNum}`,
+        center: [20.9150 + teamWardNum * 0.002, 72.9250 + teamWardNum * 0.002] as [number, number],
+        depot: {
+          name: `NMC Ward ${teamWardNum} Depot`,
+          address: `Ward ${teamWardNum} Operations Depot, Navsari`,
+          lat: 20.9150 + teamWardNum * 0.002,
+          lng: 72.9250 + teamWardNum * 0.002
+        },
+        fieldSites: [
+          {
+            name: `Ward ${teamWardNum} Main Area`,
+            address: `Ward ${teamWardNum} Main Corridor, Navsari`,
+            lat: 20.9155 + teamWardNum * 0.002,
+            lng: 72.9260 + teamWardNum * 0.002
+          }
+        ]
       };
 
-      const teams = candidateTeams.map((team: any, index: number) => {
-        const teamWardNum = Number(team.ward_number || targetWard || 12);
-        const wardConfig = WARD_GEO_CONFIG[teamWardNum] || {
-          name: `Ward ${teamWardNum}`,
-          center: [20.9150 + teamWardNum * 0.002, 72.9250 + teamWardNum * 0.002] as [number, number],
-          depot: {
-            name: `NMC Ward ${teamWardNum} Municipal Depot`,
-            address: `Ward ${teamWardNum} Municipal Operations Depot, Navsari`,
-            lat: 20.9150 + teamWardNum * 0.002,
-            lng: 72.9250 + teamWardNum * 0.002
-          },
-          fieldSites: [
-            {
-              name: `Ward ${teamWardNum} Commercial Hub`,
-              address: `Ward ${teamWardNum} Main Corridor, Navsari`,
-              lat: 20.9155 + teamWardNum * 0.002,
-              lng: 72.9260 + teamWardNum * 0.002
-            }
-          ]
-        };
+      const rawIds: string[] = Array.isArray(team.worker_ids)
+        ? team.worker_ids
+        : (typeof team.worker_ids === 'string' ? (() => { try { return JSON.parse(team.worker_ids); } catch { return []; } })() : []);
+      const teamMemberRawIds = new Set<string>(rawIds.map(String));
+      if (team.temporary_leader_id) teamMemberRawIds.add(String(team.temporary_leader_id));
 
-        const matchingAssignments = activeAssignments.filter(a =>
-          ((a as any).team_id === team.id ||
-          (a as any).team_name === team.team_name ||
-          (team.worker_ids || []).includes((a as any).assigned_to) ||
-          (team.temporary_leader_id && (a as any).temporary_leader_id === team.temporary_leader_id))
-          && (!(a as any).ward_number || Number((a as any).ward_number) === teamWardNum)
+      const aliasIdSet = new Set<string>([String(team.id), ...((team.alias_ids || []).map(String))]);
+
+      // Match initial members by worker_ids / temporary_leader_id
+      let matchedWorkers = allWorkers.filter(
+        (w: any) => teamMemberRawIds.has(String(w.id)) || (w.user_id && teamMemberRawIds.has(String(w.user_id)))
+      );
+
+      // Fallback 1: If stale seeded IDs didn't resolve, match workers from assignments for this team or leader name
+      if (matchedWorkers.length === 0) {
+        const fallbackToks = new Set<string>();
+        const myTeamNameLow = String(team.team_name || '').trim().toLowerCase();
+        for (const a of allAssignments) {
+          const aTeamId = String(a.team_id || '');
+          const aTeamNameLow = String(a.team_name || '').trim().toLowerCase();
+          if (aliasIdSet.has(aTeamId) || (aTeamNameLow && aTeamNameLow === myTeamNameLow && Number(a.ward_number || teamWardNum) === teamWardNum)) {
+            const memSet = assignmentMemberMap.get(String(a.id));
+            if (memSet) memSet.forEach(tok => fallbackToks.add(tok));
+          }
+        }
+        const leaderNameLow = String(team.temporary_leader_name || '').trim().toLowerCase();
+        matchedWorkers = allWorkers.filter(
+          (w: any) =>
+            fallbackToks.has(String(w.id)) ||
+            (w.user_id && fallbackToks.has(String(w.user_id))) ||
+            (leaderNameLow && String(w.full_name || w.name || '').trim().toLowerCase() === leaderNameLow)
         );
-        const matchingComplaints = activeComplaints.filter(c =>
-          ((c as any).assigned_team_id === team.id ||
-          (c as any).assigned_team_name === team.team_name ||
-          (team.temporary_leader_id && (c as any).temporary_team_leader_id === team.temporary_leader_id))
-          && (!(c as any).ward_number || Number((c as any).ward_number) === teamWardNum)
-        );
-        const uniqueTaskIds = new Set([
-          ...matchingAssignments.map(a => a.id),
-          ...matchingComplaints.map(c => c.id)
-        ]);
+      }
 
-        const rawIds: string[] = Array.isArray(team.worker_ids)
-          ? team.worker_ids
-          : (typeof team.worker_ids === 'string' ? (() => { try { return JSON.parse(team.worker_ids); } catch { return []; } })() : []);
-        const workerIdSet = new Set<string>(rawIds.map(String));
-        if (team.temporary_leader_id) workerIdSet.add(String(team.temporary_leader_id));
+      const members = matchedWorkers.map((w: any) => ({
+        id: String(w.id),
+        worker_id: String(w.id),
+        user_id: w.user_id ? String(w.user_id) : undefined,
+        name: w.full_name || w.name || 'Field Worker',
+        worker_name: w.full_name || w.name || 'Field Worker',
+        worker_code: w.worker_code || 'WRK-NMC',
+        designation: w.designation || 'Sanitation Worker',
+        avatar_url: w.avatar_url || undefined,
+        is_leader:
+          String(w.id) === String(team.temporary_leader_id) ||
+          (w.user_id && String(w.user_id) === String(team.temporary_leader_id)) ||
+          (team.temporary_leader_name &&
+            String(w.full_name || w.name || '').trim().toLowerCase() === String(team.temporary_leader_name).trim().toLowerCase())
+      }));
 
-        const members = allWorkers
-          .filter((w: any) => workerIdSet.has(String(w.id)) || workerIdSet.has(String(w.user_id)))
-          .map((w: any) => ({
-            id: w.id,
-            worker_id: w.id,
-            name: w.full_name || w.name,
-            worker_name: w.full_name || w.name,
-            worker_code: w.worker_code,
-            designation: w.designation || 'Sanitation Worker',
-            is_leader: w.id === team.temporary_leader_id || w.user_id === team.temporary_leader_id
-          }));
+      const allMemberIdTokens = new Set<string>();
+      for (const m of members) {
+        allMemberIdTokens.add(m.id);
+        if (m.user_id) allMemberIdTokens.add(m.user_id);
+      }
+      for (const rid of teamMemberRawIds) allMemberIdTokens.add(rid);
 
-        const leaderName = team.temporary_leader_name || (members.find((m: any) => m.is_leader)?.name) || (members[0]?.name) || 'worker3';
+      const leaderName =
+        team.temporary_leader_name ||
+        members.find((m: any) => m.is_leader)?.name ||
+        members[0]?.name ||
+        'Unassigned';
 
-        // Check active work assignment or complaint
-        let activeAss: any = null;
-        if (matchingAssignments.length > 0) {
-          const ass = matchingAssignments[0];
-          activeAss = {
-            task_code: ass.task_code || `TSK-W${teamWardNum}-${index + 101}`,
-            title: ass.title || 'Civic Cleanliness & Waste Clearance',
-            category: ass.category || team.work_type || 'Waste Collection & Dumping Clearance',
-            location_name: ass.location_name || ass.address || wardConfig.fieldSites[0]?.name,
-            address: ass.address || wardConfig.fieldSites[0]?.address,
-            latitude: Number(ass.latitude) || wardConfig.fieldSites[0]?.lat,
-            longitude: Number(ass.longitude) || wardConfig.fieldSites[0]?.lng
+      // Gather all historical & active assignments belonging to this team (including merged alias_ids)
+      const teamAssignments = allAssignments.filter((a: any) => {
+        if (String(a.status || '').toLowerCase() === 'reassigned') return false;
+        const aTeamId = String(a.team_id || '');
+        const aTeamName = String(a.team_name || '').trim().toLowerCase();
+        const myTeamName = String(team.team_name || '').trim().toLowerCase();
+        if (aTeamId && aliasIdSet.has(aTeamId)) return true;
+        if (aTeamName && myTeamName && aTeamName === myTeamName && Number(a.ward_number || teamWardNum) === teamWardNum) return true;
+        if (a.temporary_leader_id && team.temporary_leader_id && String(a.temporary_leader_id) === String(team.temporary_leader_id)) return true;
+        const memSet = assignmentMemberMap.get(String(a.id));
+        if (memSet && Number(a.ward_number || teamWardNum) === teamWardNum) {
+          for (const tok of memSet) {
+            if (allMemberIdTokens.has(tok)) return true;
+          }
+        }
+        return false;
+      });
+
+      const linkedComplaintIds = new Set(
+        teamAssignments.map((a: any) => String(a.complaint_id || a.complaint_number || '')).filter(Boolean)
+      );
+
+      // Direct complaints assigned to this team that might not have a work_assignments row
+      const directTeamComplaints = allComplaints.filter((c: any) => {
+        const cTeamId = String(c.assigned_team_id || c.team_id || '');
+        const cTeamName = String(c.assigned_team_name || '').trim().toLowerCase();
+        const myTeamName = String(team.team_name || '').trim().toLowerCase();
+        const matchesTeam =
+          (cTeamId && aliasIdSet.has(cTeamId)) ||
+          (cTeamName && myTeamName && cTeamName.includes(myTeamName) && Number(c.ward_number || c.location?.ward_number || teamWardNum) === teamWardNum);
+        return matchesTeam && !linkedComplaintIds.has(String(c.id)) && !linkedComplaintIds.has(String(c.complaint_number));
+      });
+
+      // Normalize unified work history items
+      const assignmentMapById = new Map<string, any>();
+      for (const a of teamAssignments) assignmentMapById.set(String(a.id), a);
+
+      const workHistory = [
+        ...teamAssignments.map((a: any) => {
+          const st = String(a.status || 'assigned').toLowerCase();
+          const comp = complaintByIdOrNum.get(String(a.complaint_id || '')) || complaintByIdOrNum.get(String(a.complaint_number || ''));
+          const assignedAt = a.scheduled_start_time || a.created_at;
+          const startMs = assignedAt ? new Date(assignedAt).getTime() : 0;
+          const deadlineAt = a.expected_end_time || a.deadline || (startMs ? new Date(startMs + 24 * 3600 * 1000).toISOString() : null);
+          const deadlineMs = deadlineAt ? new Date(deadlineAt).getTime() : 0;
+          const isResolved = RESOLVED_STATUSES.has(st);
+          const isActiveWork = ACTIVE_STATUSES.has(st);
+          const completedAt = isResolved ? (comp?.resolved_at || a.updated_at) : null;
+          const endMs = completedAt ? new Date(completedAt).getTime() : nowMs;
+          const durationHours = startMs > 0 && endMs > startMs ? Number(((endMs - startMs) / 3600000).toFixed(1)) : 0;
+          const isSlaBreached = deadlineMs > 0 ? endMs > deadlineMs : false;
+          const reopenCnt = Number(comp?.reopen_count || 0) + (String(comp?.status || '').toLowerCase() === 'reopened' ? 1 : 0);
+
+          const feedbacks = comp ? (feedbackByComplaint.get(String(comp.id)) || []) : [];
+          return {
+            id: String(a.id),
+            task_code: a.task_code || a.complaint_number || 'TSK-NMC',
+            complaint_number: a.complaint_number || comp?.complaint_number || null,
+            title: a.title || comp?.title || 'Field Sanitation Task',
+            category: a.category || comp?.category_name || team.work_type || 'Waste Collection',
+            priority: a.priority || comp?.priority || 'medium',
+            location_name: a.location_name || comp?.landmark || a.address || comp?.address || wardConfig.fieldSites[0]?.name,
+            address: a.address || comp?.address || '',
+            latitude: Number(a.latitude || comp?.latitude || wardConfig.center[0]),
+            longitude: Number(a.longitude || comp?.longitude || wardConfig.center[1]),
+            status: st,
+            is_resolved: isResolved,
+            is_active: isActiveWork,
+            assigned_at: assignedAt,
+            deadline_at: deadlineAt,
+            completed_at: completedAt,
+            duration_hours: isResolved ? durationHours : null,
+            is_sla_breached: isSlaBreached,
+            sla_status: isResolved
+              ? (isSlaBreached ? 'SLA Breached' : 'On Time')
+              : (isSlaBreached ? 'Breached (Overdue)' : 'Within SLA'),
+            reopen_count: reopenCnt,
+            evidence_count: evidenceByAssignment.get(String(a.id)) || 0,
+            rating: feedbacks.length > 0 ? Number((feedbacks.reduce((x, y) => x + y, 0) / feedbacks.length).toFixed(1)) : null
           };
-        } else if (matchingComplaints.length > 0) {
-          const comp: any = matchingComplaints[0];
-          const cLat = Number(comp.latitude ?? comp.location?.latitude);
-          const cLng = Number(comp.longitude ?? comp.location?.longitude);
-          activeAss = {
-            task_code: comp.complaint_number || `TSK-W${teamWardNum}-${index + 101}`,
-            title: comp.title || comp.description || 'Open Garbage Dumping Clearance',
-            category: comp.category_name || comp.category?.name || team.work_type || 'Open Garbage Dumping',
+        }),
+        ...directTeamComplaints.map((comp: any) => {
+          const st = String(comp.status || 'assigned').toLowerCase();
+          const assignedAt = comp.submitted_at || comp.created_at;
+          const startMs = assignedAt ? new Date(assignedAt).getTime() : 0;
+          const deadlineAt = comp.deadline || (startMs ? new Date(startMs + 24 * 3600 * 1000).toISOString() : null);
+          const deadlineMs = deadlineAt ? new Date(deadlineAt).getTime() : 0;
+          const isResolved = RESOLVED_STATUSES.has(st);
+          const isActiveWork = ACTIVE_STATUSES.has(st);
+          const completedAt = isResolved ? (comp.resolved_at || comp.updated_at) : null;
+          const endMs = completedAt ? new Date(completedAt).getTime() : nowMs;
+          const durationHours = startMs > 0 && endMs > startMs ? Number(((endMs - startMs) / 3600000).toFixed(1)) : 0;
+          const isSlaBreached = deadlineMs > 0 ? endMs > deadlineMs : false;
+          const reopenCnt = Number(comp.reopen_count || 0) + (st === 'reopened' ? 1 : 0);
+          return {
+            id: String(comp.id),
+            task_code: comp.complaint_number || String(comp.id),
+            complaint_number: comp.complaint_number || null,
+            title: comp.title || comp.description || 'Civic Complaint Resolution',
+            category: comp.category_name || comp.category?.name || team.work_type || 'Sanitation',
+            priority: comp.priority || 'medium',
             location_name: comp.landmark || comp.location?.landmark || comp.address || comp.location?.address || wardConfig.fieldSites[0]?.name,
-            address: comp.address || comp.location?.address || wardConfig.fieldSites[0]?.address,
-            latitude: Number.isFinite(cLat) && cLat !== 0 ? cLat : wardConfig.fieldSites[0]?.lat,
-            longitude: Number.isFinite(cLng) && cLng !== 0 ? cLng : wardConfig.fieldSites[0]?.lng
+            address: comp.address || comp.location?.address || '',
+            latitude: Number(comp.latitude || comp.location?.latitude || wardConfig.center[0]),
+            longitude: Number(comp.longitude || comp.location?.longitude || wardConfig.center[1]),
+            status: st,
+            is_resolved: isResolved,
+            is_active: isActiveWork,
+            assigned_at: assignedAt,
+            deadline_at: deadlineAt,
+            completed_at: completedAt,
+            duration_hours: isResolved ? durationHours : null,
+            is_sla_breached: isSlaBreached,
+            sla_status: isResolved
+              ? (isSlaBreached ? 'SLA Breached' : 'On Time')
+              : (isSlaBreached ? 'Breached (Overdue)' : 'Within SLA'),
+            reopen_count: reopenCnt,
+            evidence_count: 0,
+            rating: comp.feedback?.rating ? Number(comp.feedback.rating) : null
           };
-        }
+        })
+      ].sort((a, b) => new Date(b.assigned_at || 0).getTime() - new Date(a.assigned_at || 0).getTime());
 
-        // Active status: if status is 'active' in DB/store, squad is active on field
-        const isActuallyActive = team.status === 'active';
-        const effectiveStatus = isActuallyActive ? 'active' : 'standby';
+      const activeWorkItems = workHistory.filter(w => w.is_active);
+      const resolvedWorkItems = workHistory.filter(w => w.is_resolved);
+      const teamAssignmentIds = new Set(teamAssignments.map((a: any) => String(a.id)));
 
-        // Determine exact current location in that team's ward
-        let currentLocation: { name: string; address: string; latitude: number; longitude: number };
-        if (isActuallyActive) {
-          if (activeAss && Number.isFinite(Number(activeAss.latitude)) && Number(activeAss.latitude) !== 0) {
-            currentLocation = {
-              name: activeAss.location_name,
-              address: activeAss.address,
-              latitude: Number(activeAss.latitude),
-              longitude: Number(activeAss.longitude)
-            };
-          } else {
-            // Distinct field site in this specific ward
-            const site = wardConfig.fieldSites[index % wardConfig.fieldSites.length];
-            const jitterLat = (index * 0.0006);
-            const jitterLng = (index * 0.0004);
-            currentLocation = {
-              name: site.name,
-              address: site.address,
-              latitude: Number((site.lat + jitterLat).toFixed(5)),
-              longitude: Number((site.lng + jitterLng).toFixed(5))
-            };
-          }
-        } else {
-          // Depot standby location in this specific ward
-          const jitterLat = (index * 0.0003);
-          const jitterLng = (index * 0.0003);
-          currentLocation = {
-            name: wardConfig.depot.name,
-            address: wardConfig.depot.address,
-            latitude: Number((wardConfig.depot.lat + jitterLat).toFixed(5)),
-            longitude: Number((wardConfig.depot.lng + jitterLng).toFixed(5))
-          };
-        }
+      // Attendance filtering strictly from real worker_attendance DB rows
+      const teamAttendanceRecords = dbAttendance.filter((att: any) => {
+        const wTok = String(att.worker_id || '');
+        const aTok = String(att.assignment_id || '');
+        return allMemberIdTokens.has(wTok) || teamAssignmentIds.has(aTok);
+      });
 
-        // Assigned work info for card display
-        const assignedWork = isActuallyActive
-          ? {
-            task_code: activeAss?.task_code || `OPS-W${teamWardNum}-0${index + 1}`,
-            title: activeAss?.title || `${team.work_type || 'Civic Sanitation'} Routine Field Operations & Monitoring`,
-            category_name: activeAss?.category || team.work_type || 'Waste Collection & Dumping Clearance',
-            sla_target: 'Target: Within 4 Hours',
-            gps: `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`
-          }
-          : null;
+      const attendanceLogsToday = members.map((m: any) => {
+        const myTokens = new Set([m.id, ...(m.user_id ? [m.user_id] : [])]);
+        const myRows = teamAttendanceRecords.filter((r: any) => myTokens.has(String(r.worker_id || '')));
+        const todayRows = myRows.filter((r: any) => {
+          const dStr = toIstDateStr(r.attendance_date || r.check_in_time || r.attendance_timestamp || r.created_at);
+          return dStr === todayIst;
+        });
 
-        // Daily attendance with GPS geofence logs
-        const attendanceLogs = members.map((m: any, mIdx: number) => {
-          const isLead = m.is_leader;
-          const checkInTime = isLead ? (mIdx === 0 ? '08:19 AM' : '08:22 AM') : '08:15 AM';
-          const distanceMeters = isLead ? (mIdx === 0 ? '15.0m' : '12.0m') : '8.0m';
+        const latest = todayRows[0];
+        if (latest) {
+          const hasCheckedOut =
+            Boolean(latest.check_out_time) ||
+            String(latest.attendance_type || '').toLowerCase() === 'completed_for_day';
+          const checkInStr = toIstTimeStr(latest.check_in_time || latest.attendance_timestamp || latest.created_at);
+          const checkOutStr = toIstTimeStr(latest.check_out_time);
+          const distVal = Number(latest.distance_from_assignment_meters);
+          const valStatus = String(latest.validation_status || '').toLowerCase();
           return {
             worker_id: m.id,
             name: m.name,
-            worker_code: m.worker_code || `WRK-2026-0${11 + mIdx}`,
-            designation: m.designation || 'Sanitation Worker',
-            is_leader: isLead,
-            status: 'Present',
-            check_in_time: checkInTime,
-            geofence_match_meters: distanceMeters
+            worker_code: m.worker_code,
+            designation: m.designation,
+            is_leader: m.is_leader,
+            status: hasCheckedOut ? 'Checked Out' : 'Working (Checked In)',
+            is_checked_in: true,
+            is_checked_out: hasCheckedOut,
+            check_in_time: checkInStr || '-',
+            check_out_time: checkOutStr || null,
+            validation_status: latest.validation_status || 'recorded',
+            is_verified: ['verified_match', 'verified', 'present', 'manual_approved'].includes(valStatus),
+            geofence_match_meters: Number.isFinite(distVal) ? `${distVal.toFixed(1)}m` : '-'
           };
-        });
+        }
 
-        const attendance = {
-          date: todayStr,
-          present_count: members.length || 1,
-          total_count: members.length || 1,
-          percentage: 100,
-          logs: attendanceLogs
+        // No real DB attendance record today — NEVER fake 'Present'!
+        return {
+          worker_id: m.id,
+          name: m.name,
+          worker_code: m.worker_code,
+          designation: m.designation,
+          is_leader: m.is_leader,
+          status: activeWorkItems.length > 0 ? 'Not Checked In' : 'No Work Assigned',
+          is_checked_in: false,
+          is_checked_out: false,
+          check_in_time: null,
+          check_out_time: null,
+          validation_status: activeWorkItems.length > 0 ? 'pending' : 'unassigned',
+          is_verified: false,
+          geofence_match_meters: '-'
         };
+      });
 
-        // Solved problems count from completed assignments & complaints
-        const teamSolvedComplaints = solvedComplaints.filter(c =>
-          ((c as any).assigned_team_id === team.id ||
-          (c as any).assigned_team_name === team.team_name ||
-          (team.temporary_leader_id && (c as any).temporary_team_leader_id === team.temporary_leader_id))
-          && (!(c as any).ward_number || Number((c as any).ward_number) === teamWardNum)
-        );
-        const teamSolvedAssignments = completedAssignments.filter(a =>
-          ((a as any).team_id === team.id ||
-          (a as any).team_name === team.team_name)
-          && (!(a as any).ward_number || Number((a as any).ward_number) === teamWardNum)
-        );
-        // Also check if any team members solved tasks individually
-        const memberIds = new Set(members.map((m: any) => String(m.id || m.worker_id || m.user_id)));
-        const memberSolvedCount = solvedComplaints.filter(c =>
-          (c as any).assigned_officer_id && memberIds.has(String((c as any).assigned_officer_id))
-        ).length;
+      const checkedInTodayCount = attendanceLogsToday.filter(l => l.is_checked_in).length;
+      const workingNowCount = attendanceLogsToday.filter(l => l.is_checked_in && !l.is_checked_out).length;
+      const checkedOutTodayCount = attendanceLogsToday.filter(l => l.is_checked_in && l.is_checked_out).length;
+      const hasActiveWork = activeWorkItems.length > 0;
 
-        // Real dynamic count of problems solved (0 for freshly added teams)
-        const solvedCount = teamSolvedComplaints.length + teamSolvedAssignments.length + memberSolvedCount;
+      // Exact live duty status for Interactive Map & Teams Table
+      let dutyStatus: 'currently_working' | 'off_duty_checked_out' | 'assigned_pending' | 'off_duty' = 'off_duty';
+      let dutyLabel = 'Off Duty (No Work Assigned)';
+      if (workingNowCount > 0) {
+        dutyStatus = 'currently_working';
+        dutyLabel = 'Currently Working In Field';
+      } else if (checkedInTodayCount > 0 && workingNowCount === 0 && checkedOutTodayCount === checkedInTodayCount) {
+        dutyStatus = 'off_duty_checked_out';
+        dutyLabel = 'Off Duty (All Members Checked Out)';
+      } else if (hasActiveWork) {
+        dutyStatus = 'assigned_pending';
+        dutyLabel = 'Task Assigned · Awaiting Check-In';
+      } else if (team.status === 'active') {
+        dutyStatus = 'off_duty';
+        dutyLabel = 'Off Duty / No Active Check-In';
+      }
 
-        // DYNAMIC MATHEMATICAL MODEL: Municipal Team Performance Index (MTPI)
-        // MTPI = (0.30 * S) + (0.25 * A) + (0.20 * T) + (0.15 * V) + (0.10 * R)
+      const todayAttendancePct =
+        members.length > 0 && (checkedInTodayCount > 0 || hasActiveWork)
+          ? Math.round((checkedInTodayCount / members.length) * 100)
+          : 0;
 
-        // 1. S: Resolution Success Rate
-        const totalAssignedTasks = uniqueTaskIds.size + solvedCount;
-        const S = totalAssignedTasks > 0
-          ? Math.min(100, Math.round((solvedCount / totalAssignedTasks) * 100))
-          : 100;
+      const attendance = {
+        date: todayIst,
+        present_count: checkedInTodayCount,
+        working_now_count: workingNowCount,
+        checked_out_count: checkedOutTodayCount,
+        total_count: members.length,
+        percentage: todayAttendancePct,
+        logs: attendanceLogsToday
+      };
 
-        // 2. A: Attendance & Geofence Verification Rate
-        const presentCount = attendanceLogs.filter(l => l.status === 'Present').length;
-        const A = attendanceLogs.length > 0 ? Math.round((presentCount / attendanceLogs.length) * 100) : 100;
+      // Person-wise historical attendance
+      const attendanceHistoryByPerson = members.map((m: any) => {
+        const myTokens = new Set([m.id, ...(m.user_id ? [m.user_id] : [])]);
+        const myRecords = dbAttendance
+          .filter((r: any) => myTokens.has(String(r.worker_id || '')))
+          .map((r: any) => {
+            const ass = assignmentMapById.get(String(r.assignment_id || '')) ||
+              allAssignments.find((a: any) => String(a.id) === String(r.assignment_id || ''));
+            const valStatus = String(r.validation_status || '').toLowerCase();
+            const hasOut =
+              Boolean(r.check_out_time) ||
+              String(r.attendance_type || '').toLowerCase() === 'completed_for_day';
+            return {
+              id: String(r.id),
+              date: toIstDateStr(r.attendance_date || r.check_in_time || r.attendance_timestamp || r.created_at),
+              assignment_id: r.assignment_id ? String(r.assignment_id) : null,
+              task_code: ass?.task_code || ass?.complaint_number || '-',
+              task_title: ass?.title || 'Field Assignment',
+              location_name: ass?.location_name || ass?.address || wardConfig.name,
+              check_in_time: toIstTimeStr(r.check_in_time || r.attendance_timestamp || r.created_at) || '-',
+              check_out_time: toIstTimeStr(r.check_out_time),
+              attendance_type: r.attendance_type || (hasOut ? 'completed_for_day' : 'check_in'),
+              validation_status: r.validation_status || 'recorded',
+              is_verified: ['verified_match', 'verified', 'present', 'manual_approved'].includes(valStatus),
+              distance_meters: Number.isFinite(Number(r.distance_from_assignment_meters))
+                ? Number(Number(r.distance_from_assignment_meters).toFixed(1))
+                : null,
+              method: r.attendance_method || 'gps'
+            };
+          });
 
-        // 3. T: SLA Timeliness Factor
-        let onTimeCount = 0;
-        let checkedTasks = 0;
-        for (const c of teamSolvedComplaints) {
-          checkedTasks++;
-          const resolvedTime = new Date((c as any).resolved_at || (c as any).updated_at).getTime();
-          const deadlineTime = (c as any).deadline ? new Date((c as any).deadline).getTime() : (new Date((c as any).submitted_at || (c as any).created_at).getTime() + 24 * 3600 * 1000);
-          if (resolvedTime <= deadlineTime) onTimeCount++;
-        }
-        for (const _a of teamSolvedAssignments) {
-          checkedTasks++;
-          onTimeCount++;
-        }
-        const T = checkedTasks > 0 ? Math.round((onTimeCount / checkedTasks) * 100) : 95;
+        const verifiedCnt = myRecords.filter(r => r.is_verified).length;
+        const checkedOutCnt = myRecords.filter(r => Boolean(r.check_out_time) || r.attendance_type === 'completed_for_day').length;
+        const mismatchCnt = myRecords.length - verifiedCnt;
+        const personalRatePct = myRecords.length > 0 ? Math.round((verifiedCnt / myRecords.length) * 100) : 0;
 
-        // 4. V: Work Velocity Factor
-        let totalHours = 0;
-        for (const c of teamSolvedComplaints) {
-          const start = new Date((c as any).submitted_at || (c as any).created_at).getTime();
-          const end = new Date((c as any).resolved_at || (c as any).updated_at).getTime();
-          if (end > start) totalHours += (end - start) / (1000 * 3600);
-        }
-        const avgHours = checkedTasks > 0 ? totalHours / checkedTasks : 3.5;
-        const V = Math.min(100, Math.max(70, Math.round(100 - avgHours * 2.5)));
+        return {
+          worker_id: m.id,
+          worker_name: m.name,
+          worker_code: m.worker_code,
+          designation: m.designation,
+          is_leader: m.is_leader,
+          today_status: attendanceLogsToday.find(l => l.worker_id === m.id)?.status || 'No Work Assigned',
+          total_records: myRecords.length,
+          present_count: verifiedCnt,
+          checked_out_count: checkedOutCnt,
+          mismatch_count: mismatchCnt,
+          attendance_rate_pct: personalRatePct,
+          records: myRecords
+        };
+      });
 
-        // 5. R: Citizen Verification Rating
-        const teamFeedbacks = teamSolvedComplaints.map(c => (c as any).feedback).filter(Boolean);
-        let avgRating = 4.8;
-        if (teamFeedbacks.length > 0) {
-          avgRating = teamFeedbacks.reduce((sum: number, fb: any) => sum + Number(fb.rating || 5), 0) / teamFeedbacks.length;
-        }
-        const R = Math.round((avgRating / 5.0) * 100);
+      // Aggregate real historical attendance & team metrics
+      const totalHistAttRecords = attendanceHistoryByPerson.reduce((s, p) => s + p.total_records, 0);
+      const verifiedHistAttRecords = attendanceHistoryByPerson.reduce((s, p) => s + p.present_count, 0);
+      const attendanceRatePct = totalHistAttRecords > 0
+        ? Math.round((verifiedHistAttRecords / totalHistAttRecords) * 100)
+        : 0;
 
-        const mtpiScore = Number(((0.30 * S) + (0.25 * A) + (0.20 * T) + (0.15 * V) + (0.10 * R)).toFixed(1));
-        const grade = mtpiScore >= 90 ? 'A+ Elite' : mtpiScore >= 80 ? 'A High Efficiency' : mtpiScore >= 70 ? 'B Standard' : 'C';
+      const worksAssignedCount = workHistory.length;
+      const worksResolvedCount = resolvedWorkItems.length;
+      const slaBreachCount = workHistory.filter(w => w.is_sla_breached).length;
+      const slaBreachRatePct = worksAssignedCount > 0
+        ? Number(((slaBreachCount / worksAssignedCount) * 100).toFixed(1))
+        : 0;
 
-        const performance = {
-          problems_solved_count: solvedCount,
-          current_task_title: isActuallyActive && assignedWork ? assignedWork.title : 'Depot Standby / Ready for Municipal Dispatch',
-          current_task_code: isActuallyActive && assignedWork ? assignedWork.task_code : 'STANDBY',
+      const resolvedDurations = resolvedWorkItems
+        .map(w => w.duration_hours)
+        .filter((d): d is number => typeof d === 'number' && Number.isFinite(d) && d > 0);
+      const avgCompletionHours = resolvedDurations.length > 0
+        ? Number((resolvedDurations.reduce((a, b) => a + b, 0) / resolvedDurations.length).toFixed(1))
+        : 0;
+
+      const reopenedItemsCount = workHistory.filter(w => Number(w.reopen_count || 0) > 0 || w.status === 'reopened').length;
+      const reopenRatePct = worksAssignedCount > 0
+        ? Number(((reopenedItemsCount / worksAssignedCount) * 100).toFixed(1))
+        : 0;
+
+      // Dynamic MTPI (0 if no work & no attendance history yet)
+      const S = worksAssignedCount > 0 ? Math.round((worksResolvedCount / worksAssignedCount) * 100) : 0;
+      const A = attendanceRatePct;
+      const T = worksAssignedCount > 0 ? Math.round(((worksAssignedCount - slaBreachCount) / worksAssignedCount) * 100) : 0;
+      const V = avgCompletionHours > 0 ? Math.max(0, Math.min(100, Math.round(100 - Math.max(0, avgCompletionHours - 2) * 4))) : 0;
+      const ratingsList = workHistory.map(w => w.rating).filter((r): r is number => r !== null);
+      const R = ratingsList.length > 0
+        ? Math.round(((ratingsList.reduce((a, b) => a + b, 0) / ratingsList.length) / 5) * 100)
+        : (worksResolvedCount > 0 ? Math.max(0, 100 - Math.round(reopenRatePct)) : 0);
+
+      const hasAnyActivity = worksAssignedCount > 0 || totalHistAttRecords > 0;
+      const mtpiScore = hasAnyActivity
+        ? Number(((0.30 * S) + (0.25 * A) + (0.20 * T) + (0.15 * V) + (0.10 * R)).toFixed(1))
+        : 0;
+      const grade =
+        !hasAnyActivity ? 'No Data Yet'
+        : mtpiScore >= 85 ? 'A+ Elite'
+        : mtpiScore >= 70 ? 'A High Efficiency'
+        : mtpiScore >= 50 ? 'B Standard'
+        : 'C Needs Attention';
+
+      // Primary assigned work for map & row display
+      const primaryActive = activeWorkItems[0] || null;
+      const isActiveOnMap = hasActiveWork || workingNowCount > 0 || checkedOutTodayCount > 0;
+
+      let currentLocation: { name: string; address: string; area_name: string; latitude: number; longitude: number };
+      if (primaryActive && Number.isFinite(primaryActive.latitude) && primaryActive.latitude !== 0) {
+        currentLocation = {
+          name: primaryActive.location_name,
+          address: primaryActive.address || primaryActive.location_name,
+          area_name: primaryActive.location_name,
+          latitude: primaryActive.latitude,
+          longitude: primaryActive.longitude
+        };
+      } else {
+        const site = isActiveOnMap
+          ? wardConfig.fieldSites[index % wardConfig.fieldSites.length]
+          : wardConfig.depot;
+        currentLocation = {
+          name: site.name,
+          address: site.address,
+          area_name: site.name,
+          latitude: Number((site.lat + index * 0.00035).toFixed(5)),
+          longitude: Number((site.lng + index * 0.00035).toFixed(5))
+        };
+      }
+
+      const assignedWork = primaryActive
+        ? {
+            id: primaryActive.id,
+            task_code: primaryActive.task_code,
+            title: primaryActive.title,
+            category_name: primaryActive.category,
+            location_name: primaryActive.location_name,
+            deadline_at: primaryActive.deadline_at,
+            sla_status: primaryActive.sla_status,
+            sla_target: primaryActive.deadline_at
+              ? `Due ${new Date(primaryActive.deadline_at).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}`
+              : '24h SLA Window',
+            gps: `${currentLocation.latitude.toFixed(4)}, ${currentLocation.longitude.toFixed(4)}`
+          }
+        : null;
+
+      // Chart series (easy to interpret)
+      const resolvedOnTimeCount = resolvedWorkItems.filter(w => !w.is_sla_breached).length;
+      const resolvedLateCount = resolvedWorkItems.filter(w => w.is_sla_breached).length;
+      const outcomeBreakdown = [
+        { label: 'Resolved On Time', value: resolvedOnTimeCount, color: '#10b981' },
+        { label: 'Resolved Late (SLA Breach)', value: resolvedLateCount, color: '#f59e0b' },
+        { label: 'Active In Progress', value: activeWorkItems.length, color: '#3b82f6' },
+        { label: 'Reopened', value: reopenedItemsCount, color: '#ef4444' }
+      ];
+
+      const periodMap = new Map<string, { period: string; assigned: number; resolved: number; breached: number }>();
+      for (const w of workHistory) {
+        const pKey = w.assigned_at ? toIstDateStr(w.assigned_at) : todayIst;
+        if (!periodMap.has(pKey)) periodMap.set(pKey, { period: pKey, assigned: 0, resolved: 0, breached: 0 });
+        const entry = periodMap.get(pKey)!;
+        entry.assigned += 1;
+        if (w.is_resolved) entry.resolved += 1;
+        if (w.is_sla_breached) entry.breached += 1;
+      }
+      const workloadTimeline = Array.from(periodMap.values())
+        .sort((a, b) => a.period.localeCompare(b.period))
+        .slice(-7);
+
+      const pinColor = TEAM_PIN_COLORS[index % TEAM_PIN_COLORS.length];
+
+      return {
+        ...team,
+        ward_number: teamWardNum,
+        ward_name: wardConfig.name,
+        pin_color: pinColor,
+        members,
+        member_count: members.length,
+        temporary_leader_name: leaderName,
+        leader_name: leaderName,
+        work_type: team.work_type || 'General Civic Sanitation Squad',
+        active_tasks_count: activeWorkItems.length,
+        works_assigned_count: worksAssignedCount,
+        works_resolved_count: worksResolvedCount,
+        sla_breach_count: slaBreachCount,
+        sla_breach_rate_pct: slaBreachRatePct,
+        attendance_rate_pct: attendanceRatePct,
+        avg_completion_hours: avgCompletionHours,
+        reopen_count: reopenedItemsCount,
+        reopen_rate_pct: reopenRatePct,
+        duty_status: dutyStatus,
+        duty_label: dutyLabel,
+        is_active: dutyStatus === 'currently_working' || dutyStatus === 'assigned_pending',
+        status: dutyStatus === 'currently_working' ? 'active' : (dutyStatus === 'off_duty_checked_out' ? 'checked_out' : (hasActiveWork ? 'assigned' : 'standby')),
+        current_location: currentLocation,
+        assigned_work: assignedWork,
+        current_assigned_works: activeWorkItems,
+        work_history: workHistory,
+        attendance,
+        attendance_history_by_person: attendanceHistoryByPerson,
+        kpis: {
+          total_members: members.length,
+          sla_breach_count: slaBreachCount,
+          works_assigned: worksAssignedCount,
+          works_resolved: worksResolvedCount,
+          active_works: activeWorkItems.length,
           mtpi_score: mtpiScore,
-          grade: grade,
+          grade
+        },
+        parameters: {
+          attendance_rate_pct: attendanceRatePct,
+          attendance_raw: `${verifiedHistAttRecords} / ${totalHistAttRecords} verified logs`,
+          avg_completion_hours: avgCompletionHours,
+          completion_raw: `${worksResolvedCount} completed work${worksResolvedCount === 1 ? '' : 's'}`,
+          sla_breach_rate_pct: slaBreachRatePct,
+          sla_raw: `${slaBreachCount} / ${worksAssignedCount} SLA breaches`,
+          reopen_rate_pct: reopenRatePct,
+          reopen_raw: `${reopenedItemsCount} / ${worksAssignedCount} reopened`
+        },
+        charts: {
+          outcome_breakdown: outcomeBreakdown,
+          workload_timeline: workloadTimeline,
+          member_attendance_summary: attendanceHistoryByPerson.map(p => ({
+            worker_id: p.worker_id,
+            worker_name: p.worker_name,
+            verified_shifts: p.present_count,
+            total_shifts: p.total_records,
+            attendance_rate_pct: p.attendance_rate_pct
+          }))
+        },
+        performance: {
+          problems_solved_count: worksResolvedCount,
+          current_task_title: primaryActive ? primaryActive.title : 'No Work Currently Assigned',
+          current_task_code: primaryActive ? primaryActive.task_code : 'UNASSIGNED',
+          mtpi_score: mtpiScore,
+          grade,
           factors: {
             resolution_success: S,
             attendance_discipline: A,
             sla_timeliness: T,
             work_velocity: V,
             citizen_verification: R
-          },
-          weights: {
-            resolution: 0.30,
-            attendance: 0.25,
-            timeliness: 0.20,
-            velocity: 0.15,
-            rating: 0.10
-          },
-          formula_breakdown: `MTPI = (0.30 × ${S.toFixed(1)}) + (0.25 × ${A.toFixed(1)}) + (0.20 × ${T.toFixed(1)}) + (0.15 × ${V.toFixed(1)}) + (0.10 × ${R.toFixed(1)}) = ${mtpiScore.toFixed(1)}`
-        };
+          }
+        }
+      };
+    });
+  }
 
-        return {
-          ...team,
-          members,
-          member_count: members.length || rawIds.length,
-          temporary_leader_name: leaderName,
-          leader_name: leaderName,
-          work_type: team.work_type || 'General Civic Sanitation Squad',
-          active_tasks_count: uniqueTaskIds.size,
-          is_active: isActuallyActive,
-          status: effectiveStatus,
-          current_location: currentLocation,
-          assigned_work: assignedWork,
-          attendance: attendance,
-          performance: performance
-        };
-      });
+  public static async getTeams(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const teams = await WardOfficerController.computeEnrichedWardTeams(req);
 
       if (!store.teams) store.teams = [];
       for (const updatedTeam of teams) {
@@ -2864,6 +3238,21 @@ export class WardOfficerController {
         }
       }
       res.status(200).json({ success: true, data: teams });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  public static async getTeamPerformanceDetail(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const teams = await WardOfficerController.computeEnrichedWardTeams(req);
+      const found = teams.find((t: any) => String(t.id) === String(id) || (Array.isArray(t.alias_ids) && t.alias_ids.includes(String(id))));
+      if (!found) {
+        res.status(404).json({ success: false, error: 'Team not found in assigned ward scope' });
+        return;
+      }
+      res.status(200).json({ success: true, data: found });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
     }

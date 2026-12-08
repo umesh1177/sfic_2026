@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
   Briefcase,
   MapPin,
@@ -44,6 +44,7 @@ import confetti from 'canvas-confetti';
 import { WorkAssignment, WorkerProfile } from '../../types/index.js';
 import { Language } from '../../i18n/translations.js';
 import { api } from '../../services/api.js';
+import { useRealtimeRefresh } from '../../services/realtime.js';
 import { enqueueOfflineSubmission, isNetworkError } from '../../services/offlineSync.js';
 import { checkTextForAbuse } from '../../utils/moderation.js';
 
@@ -342,65 +343,70 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
   }, [currentTask?.id]);
 
   // Load real evidence from backend
-  useEffect(() => {
+  const loadEvidences = useCallback(async () => {
     if (!currentTask) {
       setSubmittedEvidences([]);
       return;
     }
-    const loadEvidences = async () => {
-      try {
-        const res = await api.getWorkEvidence(currentTask.id);
-        if (res.data && res.data.length > 0) {
-          const rawList = res.data || [];
-          const groupedMap = new Map<string, SubmittedEvidence>();
+    try {
+      const res = await api.getWorkEvidence(currentTask.id);
+      if (res.data && res.data.length > 0) {
+        const rawList = res.data || [];
+        const groupedMap = new Map<string, SubmittedEvidence>();
 
-          rawList.forEach((e: any) => {
-            const dt = new Date(e.device_capture_timestamp || e.created_at || Date.now());
-            const dateStr = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
-            const timeStr = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
-            const stage = (String(e.evidence_type || e.stage || 'during').toLowerCase() as any);
-            const rawPhotos: string[] = Array.isArray(e.photos) && e.photos.length > 0 ? e.photos : (e.storage_path ? [e.storage_path] : []);
+        rawList.forEach((e: any) => {
+          const dt = new Date(e.device_capture_timestamp || e.created_at || Date.now());
+          const dateStr = dt.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', year: 'numeric' });
+          const timeStr = dt.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' });
+          const stage = (String(e.evidence_type || e.stage || 'during').toLowerCase() as any);
+          const rawPhotos: string[] = Array.isArray(e.photos) && e.photos.length > 0 ? e.photos : (e.storage_path ? [e.storage_path] : []);
 
-            // Key by batch (same stage + same 90-second window + description snippet) to group multi-photo submissions
-            const timeBucket = Math.floor(dt.getTime() / (1000 * 90));
-            const groupKey = `${stage}-${timeBucket}-${(e.description || '').slice(0, 20)}`;
+          // Key by batch (same stage + same 90-second window + description snippet) to group multi-photo submissions
+          const timeBucket = Math.floor(dt.getTime() / (1000 * 90));
+          const groupKey = `${stage}-${timeBucket}-${(e.description || '').slice(0, 20)}`;
 
-            if (groupedMap.has(groupKey)) {
-              const existing = groupedMap.get(groupKey)!;
-              rawPhotos.forEach(p => {
-                if (p && !existing.photos?.includes(p)) {
-                  existing.photos?.push(p);
-                }
-              });
-              if (e.review_status) existing.review_status = e.review_status;
-              if (e.officer_verified) existing.officer_verified = e.officer_verified;
-            } else {
-              groupedMap.set(groupKey, {
-                id: e.id,
-                stage: stage,
-                photo_url: rawPhotos[0] || e.storage_path || '',
-                photos: rawPhotos.length > 0 ? rawPhotos : [e.storage_path || ''],
-                description: e.description || `${(e.evidence_type || 'Work').toUpperCase()} evidence recorded.`,
-                dateLabel: dateStr,
-                timeLabel: timeStr,
-                distance: Math.round(e.distance_from_assignment_meters || e.gps_accuracy || 10),
-                aiCategory: 'Sanitation Verification',
-                review_status: e.review_status || 'submitted',
-                officer_verified: Boolean(e.officer_verified || e.review_status === 'verified'),
-                officer_notes: e.review_comments || e.officer_notes
-              });
-            }
-          });
-          setSubmittedEvidences(Array.from(groupedMap.values()));
-        } else {
-          setSubmittedEvidences([]);
-        }
-      } catch {
+          if (groupedMap.has(groupKey)) {
+            const existing = groupedMap.get(groupKey)!;
+            rawPhotos.forEach(p => {
+              if (p && !existing.photos?.includes(p)) {
+                existing.photos?.push(p);
+              }
+            });
+            if (e.review_status) existing.review_status = e.review_status;
+            if (e.officer_verified) existing.officer_verified = e.officer_verified;
+          } else {
+            groupedMap.set(groupKey, {
+              id: e.id,
+              stage: stage,
+              photo_url: rawPhotos[0] || e.storage_path || '',
+              photos: rawPhotos.length > 0 ? rawPhotos : [e.storage_path || ''],
+              description: e.description || `${(e.evidence_type || 'Work').toUpperCase()} evidence recorded.`,
+              dateLabel: dateStr,
+              timeLabel: timeStr,
+              distance: Math.round(e.distance_from_assignment_meters || e.gps_accuracy || 10),
+              aiCategory: 'Sanitation Verification',
+              review_status: e.review_status || 'submitted',
+              officer_verified: Boolean(e.officer_verified || e.review_status === 'verified'),
+              officer_notes: e.review_comments || e.officer_notes
+            });
+          }
+        });
+        setSubmittedEvidences(Array.from(groupedMap.values()));
+      } else {
         setSubmittedEvidences([]);
       }
-    };
-    loadEvidences();
+    } catch {
+      setSubmittedEvidences([]);
+    }
   }, [currentTask?.id]);
+
+  useEffect(() => {
+    loadEvidences();
+  }, [loadEvidences]);
+
+  useRealtimeRefresh(['evidence', 'assignments', 'workers', 'teams', 'complaints', 'attendance'], () => {
+    loadEvidences();
+  });
 
   if (!currentTask) {
     return (
