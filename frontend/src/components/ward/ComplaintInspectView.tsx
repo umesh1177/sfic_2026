@@ -1077,10 +1077,7 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
 
               <div className="p-4 rounded-2xl bg-emerald-50/70 border border-emerald-200 space-y-2">
                 <div className="flex items-center justify-between">
-                  <span className="text-xs font-black text-emerald-900">ResNet50 Model Prediction</span>
-                  <span className="px-2 py-0.5 rounded-full bg-emerald-200 text-emerald-950 font-black text-[10px]">
-                    {Math.round((citizen_report?.confidence_score || 0.95) * 100)}% Confidence
-                  </span>
+                  <span className="text-xs font-black text-emerald-900">Model Prediction</span>
                 </div>
                 <p className="text-xs text-emerald-900/90 font-medium">
                   Identified as: <strong>{overview.category_name}</strong>
