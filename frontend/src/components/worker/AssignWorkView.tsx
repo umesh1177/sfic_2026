@@ -27,7 +27,10 @@ import {
   CheckCheck,
   Video,
   X,
-  Shuffle
+  Shuffle,
+  Users,
+  UserCheck,
+  UserX
 } from 'lucide-react';
 import {
   MapContainer,
@@ -147,7 +150,9 @@ interface DailyAttendanceRecord {
   date: string;
   checkInTime?: string;
   checkOutTime?: string;
-  status: 'none' | 'checked_in' | 'completed_for_day';
+  status: 'none' | 'checked_in' | 'completed_for_day' | 'absent';
+  attendanceMethod?: string;
+  markedBy?: string;
 }
 
 interface AssignWorkViewProps {
@@ -185,11 +190,14 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
   const currentTask =
     assignments.find(a => a.id === selectedAssignmentId) || assignments[0];
 
-  const [activeTab, setActiveTab] = useState<'work_info' | 'attendance' | 'evidence_submission' | 'evidence_history'>('work_info');
+  const [activeTab, setActiveTab] = useState<'work_info' | 'attendance' | 'team_attendance' | 'evidence_submission' | 'evidence_history'>('work_info');
 
-  // Requirement: Only Team Leader can access evidence submission and evidence log/history
+  // Requirement: Only Team Leader can access team attendance, evidence submission, and evidence log/history
   useEffect(() => {
-    if (!currentTask?.is_temporary_leader && (activeTab === 'evidence_submission' || activeTab === 'evidence_history')) {
+    if (
+      !currentTask?.is_temporary_leader &&
+      (activeTab === 'team_attendance' || activeTab === 'evidence_submission' || activeTab === 'evidence_history')
+    ) {
       setActiveTab('work_info');
     }
   }, [currentTask?.is_temporary_leader, activeTab]);
@@ -228,57 +236,126 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
     status: 'none'
   });
 
-  useEffect(() => {
-    let isMounted = true;
-    setDailyAttendance({ date: todayKey, status: 'none' });
-    const fetchTodayAttendance = async () => {
-      try {
-        const res = await api.getWorkerTodayAttendance(currentTask?.id);
-        if (isMounted && res?.data) {
-          if (res.data.status && res.data.status !== 'none') {
-            const checkIn = res.data.rawCheckInTime
-              ? formatTimeIST(res.data.rawCheckInTime)
-              : (res.data.checkInTime ? formatTimeIST(res.data.checkInTime) : undefined);
-            const checkOut = res.data.rawCheckOutTime
-              ? formatTimeIST(res.data.rawCheckOutTime)
-              : (res.data.checkOutTime ? formatTimeIST(res.data.checkOutTime) : undefined);
+  const fetchTodayAttendance = useCallback(async () => {
+    if (!currentTask?.id) {
+      setDailyAttendance({ date: todayKey, status: 'none' });
+      return;
+    }
+    try {
+      const res: any = await api.getWorkerTodayAttendance(currentTask?.id);
+      if (res?.data) {
+        if (res.data.status && res.data.status !== 'none') {
+          const checkIn = res.data.rawCheckInTime
+            ? formatTimeIST(res.data.rawCheckInTime)
+            : (res.data.checkInTime ? formatTimeIST(res.data.checkInTime) : undefined);
+          const checkOut = res.data.rawCheckOutTime
+            ? formatTimeIST(res.data.rawCheckOutTime)
+            : (res.data.checkOutTime ? formatTimeIST(res.data.checkOutTime) : undefined);
 
-            const rec: DailyAttendanceRecord = {
-              date: res.data.date || todayKey,
-              status: res.data.status,
-              checkInTime: checkIn,
-              checkOutTime: checkOut
-            };
-            setDailyAttendance(rec);
-            return;
-          } else if (res.data.status === 'none') {
-            // Task has NO attendance yet today - show fresh punch-in
-            setDailyAttendance({ date: todayKey, status: 'none' });
-            return;
-          }
-        }
-      } catch {
-        // Fallback to task attendance status if network issue
-      }
-
-      if (currentTask?.my_attendance_status === 'present' || currentTask?.my_attendance_status === 'verified') {
-        if (isMounted) {
-          setDailyAttendance({
-            date: todayKey,
-            status: 'checked_in',
-            checkInTime: 'Verified On-Site'
-          });
-        }
-      } else {
-        if (isMounted) {
+          const rec: DailyAttendanceRecord = {
+            date: res.data.date || todayKey,
+            status: res.data.status,
+            checkInTime: checkIn,
+            checkOutTime: checkOut,
+            attendanceMethod: res.data.attendanceMethod,
+            markedBy: res.data.markedBy
+          };
+          setDailyAttendance(rec);
+          return;
+        } else if (res.data.status === 'none') {
           setDailyAttendance({ date: todayKey, status: 'none' });
+          return;
         }
       }
-    };
+    } catch {
+      // Fallback to task attendance status if network issue
+    }
 
+    if (currentTask?.my_attendance_status === 'absent') {
+      setDailyAttendance({
+        date: todayKey,
+        status: 'absent',
+        attendanceMethod: 'leader_marked'
+      });
+    } else if (currentTask?.my_attendance_status === 'present' || currentTask?.my_attendance_status === 'verified') {
+      setDailyAttendance({
+        date: todayKey,
+        status: 'checked_in',
+        checkInTime: 'Verified On-Site'
+      });
+    } else {
+      setDailyAttendance({ date: todayKey, status: 'none' });
+    }
+  }, [currentTask?.id, currentTask?.my_attendance_status, todayKey]);
+
+  useEffect(() => {
+    setDailyAttendance({ date: todayKey, status: 'none' });
     fetchTodayAttendance();
-    return () => { isMounted = false; };
-  }, [attendanceStorageKey, currentTask?.id, currentTask?.my_attendance_status, todayKey]);
+  }, [attendanceStorageKey, fetchTodayAttendance, todayKey]);
+
+  // Team Leader -> Team Attendance state & handlers
+  const [teamAttendanceMembers, setTeamAttendanceMembers] = useState<any[]>([]);
+  const [teamAttendanceSummary, setTeamAttendanceSummary] = useState<{
+    total: number;
+    present: number;
+    absent: number;
+    pending: number;
+  }>({ total: 0, present: 0, absent: 0, pending: 0 });
+  const [loadingTeamAttendance, setLoadingTeamAttendance] = useState<boolean>(false);
+  const [markingMemberId, setMarkingMemberId] = useState<string | null>(null);
+  const [teamAttendanceNotice, setTeamAttendanceNotice] = useState<string | null>(null);
+  const [teamAttendanceError, setTeamAttendanceError] = useState<string | null>(null);
+
+  const loadTeamAttendance = useCallback(async () => {
+    if (!currentTask?.id || !currentTask?.is_temporary_leader) {
+      setTeamAttendanceMembers([]);
+      return;
+    }
+    setLoadingTeamAttendance(true);
+    try {
+      const res = await api.getTeamAttendance(currentTask.id);
+      if (res?.data) {
+        setTeamAttendanceMembers(res.data.members || []);
+        setTeamAttendanceSummary(
+          res.data.summary || {
+            total: (res.data.members || []).length,
+            present: 0,
+            absent: 0,
+            pending: (res.data.members || []).length
+          }
+        );
+      }
+    } catch (err: any) {
+      console.warn('Could not load team attendance:', err?.message);
+    } finally {
+      setLoadingTeamAttendance(false);
+    }
+  }, [currentTask?.id, currentTask?.is_temporary_leader]);
+
+  useEffect(() => {
+    loadTeamAttendance();
+  }, [loadTeamAttendance]);
+
+  const handleMarkTeamMemberAttendance = async (targetWorkerId: string, status: 'present' | 'absent') => {
+    if (!currentTask?.id) return;
+    setMarkingMemberId(targetWorkerId);
+    setTeamAttendanceError(null);
+    setTeamAttendanceNotice(null);
+    try {
+      const res = await api.markTeamMemberAttendance(currentTask.id, targetWorkerId, status);
+      if (res?.data) {
+        setTeamAttendanceMembers(res.data.members || []);
+        setTeamAttendanceSummary(res.data.summary || teamAttendanceSummary);
+      }
+      setTeamAttendanceNotice(res?.message || `Member marked ${status === 'present' ? 'Present' : 'Absent'}.`);
+      await fetchTodayAttendance();
+      if (onRefresh) onRefresh();
+    } catch (err: any) {
+      setTeamAttendanceError(err?.message || 'Failed to update team member attendance.');
+    } finally {
+      setMarkingMemberId(null);
+    }
+  };
 
   const [submittingAttendance, setSubmittingAttendance] = useState<boolean>(false);
   const [attendanceSuccess, setAttendanceSuccess] = useState<string | null>(null);
@@ -406,6 +483,8 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
 
   useRealtimeRefresh(['evidence', 'assignments', 'workers', 'teams', 'complaints', 'attendance'], () => {
     loadEvidences();
+    fetchTodayAttendance();
+    loadTeamAttendance();
   });
 
   if (!currentTask) {
@@ -1058,6 +1137,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
           { id: 'work_info', label: 'Work Overview', icon: Briefcase },
           { id: 'attendance', label: 'Duty Attendance', icon: Clock },
           ...(Boolean(currentTask?.is_temporary_leader) ? [
+            { id: 'team_attendance', label: `Team Attendance (${teamAttendanceSummary.present}/${teamAttendanceSummary.total || (currentTask.team_members?.length || 0)})`, icon: Users },
             { id: 'evidence_submission', label: 'Submit Evidence', icon: Camera },
             { id: 'evidence_history', label: `Evidence Log (${submittedEvidences.length})`, icon: FileCheck2 }
           ] : [])
@@ -1445,10 +1525,14 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
                 Check-In Time
               </span>
               <p className="text-base font-bold text-[#0f2925] mt-1">
-                {dailyAttendance.checkInTime || '—'}
+                {dailyAttendance.status === 'absent' ? 'Marked Absent' : (dailyAttendance.checkInTime || '—')}
               </p>
               <span className="text-[11px] text-slate-500">
-                {dailyAttendance.checkInTime ? 'GPS verified' : 'Not marked yet'}
+                {dailyAttendance.status === 'absent'
+                  ? (dailyAttendance.markedBy ? `Marked by ${dailyAttendance.markedBy}` : 'Marked by Team Leader')
+                  : dailyAttendance.checkInTime
+                  ? (dailyAttendance.attendanceMethod === 'leader_marked' ? 'Marked Present by Team Leader' : 'GPS verified')
+                  : 'Not marked yet'}
               </span>
             </div>
 
@@ -1457,13 +1541,29 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
                 Check-Out Time
               </span>
               <p className="text-base font-bold text-[#0f2925] mt-1">
-                {dailyAttendance.checkOutTime || '—'}
+                {dailyAttendance.status === 'absent' ? '—' : (dailyAttendance.checkOutTime || '—')}
               </p>
               <span className="text-[11px] text-slate-500">
-                {dailyAttendance.checkOutTime ? 'Shift closed' : 'Pending'}
+                {dailyAttendance.status === 'absent'
+                  ? 'Shift marked absent'
+                  : dailyAttendance.checkOutTime
+                  ? 'Shift closed'
+                  : 'Pending'}
               </span>
             </div>
           </div>
+
+          {dailyAttendance.status === 'absent' && (
+            <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs flex items-start gap-2.5">
+              <UserX className="w-4 h-4 text-rose-600 shrink-0 mt-0.5" />
+              <div>
+                <p className="font-bold">Today's Duty Marked Absent by Team Leader</p>
+                <p className="text-[11px] text-rose-700 mt-0.5">
+                  {dailyAttendance.markedBy ? `${dailyAttendance.markedBy} marked` : 'Your Team Leader marked'} your attendance as Absent for {currentTask.task_code}. If you arrive on-site within {GEOFENCE_LIMIT_METERS}m, you can still punch Check-In or contact your Team Leader / Ward Officer.
+                </p>
+              </div>
+            </div>
+          )}
 
           {currentTask.status === 'reassigned' ? (
             <div className="p-4 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs font-bold flex items-center gap-2.5">
@@ -1472,7 +1572,7 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
             </div>
           ) : (
             <>
-              {dailyAttendance.status === 'none' && (
+              {(dailyAttendance.status === 'none' || dailyAttendance.status === 'absent') && (
                 <button
                   onClick={() => handlePunchAttendance('check_in')}
                   disabled={submittingAttendance || !isWithinGeofence}
@@ -1523,6 +1623,266 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
               </p>
               <div className="pt-2 border-t border-[#cde6df]/70 text-[11px] text-slate-500 font-medium">
                 1 check-in and 1 check-out limit reached for today. Next duty check-in unlocks on the next calendar day.
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* TAB 2B: TEAM ATTENDANCE (TEAM LEADER ONLY) */}
+      {activeTab === 'team_attendance' && Boolean(currentTask?.is_temporary_leader) && (
+        <div className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-6 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-4">
+            <div>
+              <h3 className="text-base font-bold text-[#0f2925] flex items-center gap-2">
+                <Users className="w-4 h-4 text-[#095c54]" />
+                <span>Squad Team Attendance</span>
+              </h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                View check-in &amp; check-out records for {currentTask.team_name || 'your squad'} and mark members Present or Absent. Changes sync immediately to worker dashboards &amp; Ward Officer inspection.
+              </p>
+            </div>
+            <div className="flex items-center gap-2 flex-wrap shrink-0">
+              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-black">
+                ✓ {teamAttendanceSummary.present} Present
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-black">
+                ✕ {teamAttendanceSummary.absent} Absent
+              </span>
+              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold">
+                ⏳ {teamAttendanceSummary.pending} Pending
+              </span>
+              <button
+                type="button"
+                onClick={loadTeamAttendance}
+                disabled={loadingTeamAttendance}
+                className="px-3 py-1.5 rounded-xl bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 text-xs font-semibold flex items-center gap-1.5 transition"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingTeamAttendance ? 'animate-spin text-[#095c54]' : ''}`} />
+                <span>Refresh</span>
+              </button>
+            </div>
+          </div>
+
+          {teamAttendanceNotice && (
+            <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-xs font-semibold flex items-center gap-2">
+              <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0" />
+              <span>{teamAttendanceNotice}</span>
+            </div>
+          )}
+          {teamAttendanceError && (
+            <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 text-xs font-semibold flex items-center gap-2">
+              <AlertTriangle className="w-4 h-4 text-rose-600 shrink-0" />
+              <span>{teamAttendanceError}</span>
+            </div>
+          )}
+
+          {loadingTeamAttendance && teamAttendanceMembers.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500">
+              <RefreshCw className="w-5 h-5 animate-spin text-[#095c54] mx-auto mb-2" />
+              Loading squad attendance roster...
+            </div>
+          ) : teamAttendanceMembers.length === 0 ? (
+            <div className="p-8 text-center text-xs text-slate-500 bg-slate-50 rounded-xl border border-slate-200">
+              No squad members assigned to this task yet.
+            </div>
+          ) : (
+            <div className="rounded-2xl border border-slate-200 overflow-hidden">
+              {/* Mobile Cards */}
+              <div className="md:hidden divide-y divide-slate-100">
+                {teamAttendanceMembers.map((member: any) => {
+                  const isBusy = markingMemberId === member.worker_id;
+                  const isPresent = member.attendance_status === 'present';
+                  const isAbsent = member.attendance_status === 'absent';
+                  return (
+                    <div key={member.worker_id} className="p-3.5 space-y-2.5 bg-white">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-bold text-xs text-[#0f2925]">{member.worker_name}</span>
+                            {member.temporary_leader && (
+                              <span className="px-1.5 py-0.5 rounded-full bg-amber-100 text-amber-900 font-black text-[9px]">
+                                👑 Leader
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[10px] text-slate-400 font-mono">
+                            {member.worker_code} · {member.designation_name}
+                          </div>
+                        </div>
+                        {isAbsent ? (
+                          <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] border border-rose-200 shrink-0">
+                            ✕ Absent
+                          </span>
+                        ) : isPresent ? (
+                          <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px] shrink-0">
+                            ✓ Present
+                          </span>
+                        ) : (
+                          <span className="px-2 py-0.5 rounded-full bg-amber-50 text-amber-800 font-bold text-[10px] border border-amber-200 shrink-0">
+                            Pending
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="text-[11px] font-mono text-slate-600 grid grid-cols-2 gap-2 bg-slate-50 p-2 rounded-lg">
+                        <div>
+                          <span className="text-[10px] text-slate-400 block font-sans">Check-In</span>
+                          <span className="font-bold text-[#0f2925]">{member.check_in_display || '—'}</span>
+                        </div>
+                        <div>
+                          <span className="text-[10px] text-slate-400 block font-sans">Check-Out</span>
+                          <span className="font-bold text-[#0f2925]">{member.check_out_display || (isPresent ? 'Pending' : '—')}</span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleMarkTeamMemberAttendance(member.worker_id, 'present')}
+                          className={`flex-1 py-2 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                            isPresent
+                              ? 'bg-emerald-600 text-white shadow-2xs'
+                              : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                          } disabled:opacity-50`}
+                        >
+                          <UserCheck className="w-3.5 h-3.5" />
+                          <span>{isBusy ? 'Saving...' : 'Mark Present'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={isBusy}
+                          onClick={() => handleMarkTeamMemberAttendance(member.worker_id, 'absent')}
+                          className={`flex-1 py-2 px-2.5 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition ${
+                            isAbsent
+                              ? 'bg-rose-600 text-white shadow-2xs'
+                              : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                          } disabled:opacity-50`}
+                        >
+                          <UserX className="w-3.5 h-3.5" />
+                          <span>{isBusy ? 'Saving...' : 'Mark Absent'}</span>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Desktop Table */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="bg-slate-50 border-b border-slate-200 text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                      <th className="py-3 px-4">Squad Member</th>
+                      <th className="py-3 px-4">Role</th>
+                      <th className="py-3 px-4">Check-In Time</th>
+                      <th className="py-3 px-4">Check-Out Time</th>
+                      <th className="py-3 px-4">Verification Status</th>
+                      <th className="py-3 px-4 text-right">Mark Attendance</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {teamAttendanceMembers.map((member: any) => {
+                      const isBusy = markingMemberId === member.worker_id;
+                      const isPresent = member.attendance_status === 'present';
+                      const isAbsent = member.attendance_status === 'absent';
+                      const isLeaderMarked = member.attendance_method === 'leader_marked' || member.validation_status === 'leader_present' || member.validation_status === 'leader_absent';
+
+                      return (
+                        <tr key={member.worker_id} className="hover:bg-slate-50/70 transition">
+                          <td className="py-3 px-4 font-bold text-[#0f2925]">
+                            <div>{member.worker_name}</div>
+                            <div className="text-[10px] text-slate-400 font-mono">
+                              {member.worker_code} · {member.designation_name}
+                            </div>
+                          </td>
+                          <td className="py-3 px-4">
+                            {member.temporary_leader ? (
+                              <span className="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 font-black text-[10px] inline-flex items-center gap-1">
+                                <Crown className="w-3 h-3 text-amber-600" />
+                                <span>Team Leader</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-500 font-medium">Squad Member</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            {isPresent && member.check_in_display ? (
+                              <span className="inline-flex items-center gap-1 font-semibold">
+                                <Clock className="w-3 h-3 text-emerald-600" />
+                                <span>{member.check_in_display}</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 font-mono text-slate-700">
+                            {isPresent && member.check_out_display ? (
+                              <span className="inline-flex items-center gap-1 font-semibold">
+                                <CheckCircle2 className="w-3 h-3 text-blue-600" />
+                                <span>{member.check_out_display}</span>
+                              </span>
+                            ) : isPresent ? (
+                              <span className="px-2 py-0.5 rounded-md bg-amber-50 text-amber-800 text-[10px] font-bold border border-amber-200 inline-flex items-center gap-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping" />
+                                <span>Pending Check-out</span>
+                              </span>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4">
+                            {isAbsent ? (
+                              <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] border border-rose-200 inline-flex items-center gap-1">
+                                <span>✕ Absent</span>
+                                {member.marked_by && <span className="font-normal opacity-80">({member.marked_by})</span>}
+                              </span>
+                            ) : isPresent ? (
+                              <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px] inline-flex items-center gap-1">
+                                <span>{isLeaderMarked ? '✓ Present (Leader Marked)' : '✓ Verified Present'}</span>
+                              </span>
+                            ) : (
+                              <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 font-bold text-[10px] border border-amber-200">
+                                ⏳ Not Checked In
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-3 px-4 text-right">
+                            <div className="inline-flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleMarkTeamMemberAttendance(member.worker_id, 'present')}
+                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                                  isPresent
+                                    ? 'bg-emerald-600 text-white shadow-2xs'
+                                    : 'bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200'
+                                } disabled:opacity-50`}
+                              >
+                                <UserCheck className="w-3.5 h-3.5" />
+                                <span>Present</span>
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => handleMarkTeamMemberAttendance(member.worker_id, 'absent')}
+                                className={`px-2.5 py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center gap-1 transition ${
+                                  isAbsent
+                                    ? 'bg-rose-600 text-white shadow-2xs'
+                                    : 'bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200'
+                                } disabled:opacity-50`}
+                              >
+                                <UserX className="w-3.5 h-3.5" />
+                                <span>Absent</span>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
             </div>
           )}

@@ -2,6 +2,7 @@ import { Response } from 'express';
 import bcrypt from 'bcryptjs';
 import { randomUUID } from 'crypto';
 import { DbRepository } from '../data/dbRepository.js';
+import { TeamAttendanceService } from '../data/teamAttendanceService.js';
 import { pool, isDbConnected } from '../data/db.js';
 import { AIAnalyticsService } from '../services/aiAnalyticsService.js';
 import { AIService } from '../services/aiService.js';
@@ -367,17 +368,9 @@ const seedHotspots: WardHotspot[] = [
 export class WardOfficerController {
 
   private static resolveOfficerWards(req: AuthenticatedRequest): number[] {
-    const bodyWard = (req.body as any)?.ward_number;
-    if (bodyWard && !isNaN(Number(bodyWard))) return [Number(bodyWard)];
-    const queryWard = (req.query as any)?.ward_number ?? (req.query as any)?.ward;
-    if (queryWard !== undefined && queryWard !== null && queryWard !== '') {
-      if (queryWard === 'all' || queryWard === '0' || queryWard === 'citywide') {
-        return [];
-      }
-      if (!isNaN(Number(queryWard))) {
-        return [Number(queryWard)];
-      }
-    }
+    const roleStr = String(req.user?.role || '').toLowerCase();
+    const isSuperAdmin = ['nmc_admin', 'super_admin', 'admin'].includes(roleStr);
+    let assignedWards: number[] = [];
 
     // Check live WardOfficerRecord (reflects Admin assignments immediately)
     if (req.user) {
@@ -385,18 +378,41 @@ export class WardOfficerController {
         o => o.user_id === req.user!.id || (req.user!.phone && o.phone === req.user!.phone)
       );
       if (officerRec && Array.isArray(officerRec.assigned_wards) && officerRec.assigned_wards.length > 0) {
-        return officerRec.assigned_wards.map(Number).filter(n => !isNaN(n));
+        assignedWards = officerRec.assigned_wards.map(Number).filter(n => !isNaN(n));
+      } else if (Array.isArray((req.user as any)?.assigned_wards) && (req.user as any).assigned_wards.length > 0) {
+        assignedWards = (req.user as any).assigned_wards.map(Number).filter((n: number) => !isNaN(n));
+      } else if ((req.user as any)?.ward_number && !isNaN(Number((req.user as any).ward_number))) {
+        assignedWards = [Number((req.user as any).ward_number)];
+      } else {
+        const userMatch = req.user.locality?.match(/Ward\s*(\d+)/i) || req.user.address?.match(/Ward\s*(\d+)/i);
+        if (userMatch) assignedWards = [Number(userMatch[1])];
       }
-      if (Array.isArray((req.user as any)?.assigned_wards) && (req.user as any).assigned_wards.length > 0) {
-        return (req.user as any).assigned_wards.map(Number).filter((n: number) => !isNaN(n));
-      }
-      if ((req.user as any)?.ward_number && !isNaN(Number((req.user as any).ward_number))) {
-        return [Number((req.user as any).ward_number)];
-      }
-      const userMatch = req.user.locality?.match(/Ward\s*(\d+)/i) || req.user.address?.match(/Ward\s*(\d+)/i);
-      if (userMatch) return [Number(userMatch[1])];
     }
-    return [3];
+
+    const bodyWard = (req.body as any)?.ward_number;
+    if (bodyWard && !isNaN(Number(bodyWard))) {
+      const bw = Number(bodyWard);
+      if (isSuperAdmin || assignedWards.length === 0 || assignedWards.includes(bw)) {
+        return [bw];
+      }
+    }
+
+    const queryWard = (req.query as any)?.ward_number ?? (req.query as any)?.ward;
+    if (queryWard !== undefined && queryWard !== null && queryWard !== '') {
+      if (queryWard === 'all' || queryWard === '0' || queryWard === 'citywide') {
+        if (isSuperAdmin) return [];
+        return assignedWards.length > 0 ? assignedWards : [3];
+      }
+      if (!isNaN(Number(queryWard))) {
+        const qw = Number(queryWard);
+        if (isSuperAdmin || assignedWards.length === 0 || assignedWards.includes(qw)) {
+          return [qw];
+        }
+        return assignedWards.length > 0 ? assignedWards : [3];
+      }
+    }
+
+    return assignedWards.length > 0 ? assignedWards : [3];
   }
 
   private static resolveOfficerWard(req: AuthenticatedRequest): number {
@@ -1001,7 +1017,8 @@ export class WardOfficerController {
       else store.complaints.unshift(complaint);
 
       // Fetch live DB attempts (assignments, team members, attendance, evidence, completion reports)
-      const dbAttempts = await DbRepository.getAssignmentsAndEvidenceForComplaint(complaint.id, complaint.complaint_number);
+      const rawDbAttempts = await DbRepository.getAssignmentsAndEvidenceForComplaint(complaint.id, complaint.complaint_number);
+      const dbAttempts = await TeamAttendanceService.enrichComplaintAttendanceAttempts(rawDbAttempts);
       const memAttempts = wardData.workAttempts.get(complaint.id) || [];
 
       // Merge DB and in-memory attempts without duplicates (preserving all evidence & attendance)
@@ -1494,13 +1511,21 @@ export class WardOfficerController {
       // Calculate deadline
       const targetDeadline = deadline || new Date(Date.now() + 24 * 3600 * 1000).toISOString();
 
-      // Load fresh teams & workers from PostgreSQL merged with memory so newly added workers/teams are ALWAYS found
+      const compWard = Number(complaint.location?.ward_number || (complaint as any).ward_number || WardOfficerController.resolveOfficerWard(req));
+      const officerWards = WardOfficerController.resolveOfficerWards(req);
+      const allowedWards = officerWards.length > 0
+        ? (officerWards.includes(compWard) ? [compWard] : officerWards)
+        : [compWard];
+
+      // Load fresh teams & workers scoped strictly to the ward
       const [dbTeams, dbWorkers] = await Promise.all([
         DbRepository.getTeamsList().catch(() => []),
         DbRepository.getWorkersList({}).catch(() => [])
       ]);
-      const allTeams = [...dbTeams, ...(store.teams || []).filter(st => !dbTeams.some(dt => dt.id === st.id))];
-      const allWorkers = [...dbWorkers, ...(store.workers || []).filter(sw => !dbWorkers.some(dw => dw.id === sw.id))];
+      const allTeams = [...dbTeams, ...(store.teams || []).filter(st => !dbTeams.some(dt => dt.id === st.id))]
+        .filter((t: any) => allowedWards.includes(Number(t.ward_number)));
+      const allWorkers = [...dbWorkers, ...(store.workers || []).filter(sw => !dbWorkers.some(dw => dw.id === sw.id))]
+        .filter((w: any) => allowedWards.includes(Number(w.ward_number)));
 
       let team = allTeams.find(t => (team_id && t.id === team_id) || (team_name && t.team_name === team_name));
       if (!team) {
@@ -1509,7 +1534,7 @@ export class WardOfficerController {
         team = {
           id: team_id || `team-${Date.now()}`,
           team_name: team_name || 'Sanitation Squad',
-          ward_number: complaint.location?.ward_number || WardOfficerController.resolveOfficerWard(req),
+          ward_number: compWard,
           worker_ids: effectiveIds,
           temporary_leader_id: leaderWorker?.id || effectiveIds[0],
           temporary_leader_name: leaderWorker?.full_name || 'Assigned Leader',
@@ -2203,9 +2228,22 @@ export class WardOfficerController {
   public static async getWorkers(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { search, availability } = req.query as any;
-      const officerWard = WardOfficerController.resolveOfficerWard(req);
-      const workers = await DbRepository.getWorkersList({ search, availability, ward_number: officerWard });
-      store.workers = workers;
+      const officerWards = WardOfficerController.resolveOfficerWards(req);
+      const targetWards = officerWards.length > 0 ? officerWards : [WardOfficerController.resolveOfficerWard(req)];
+
+      const wardLists = await Promise.all(
+        targetWards.map(wNum => DbRepository.getWorkersList({ search, availability, ward_number: wNum }))
+      );
+      const workers = Array.from(new Map(wardLists.flat().map((w: any) => [w.id, w])).values());
+
+      // Merge scoped ward workers into memory store without overwriting other wards
+      if (!store.workers) store.workers = [];
+      for (const w of workers) {
+        const idx = store.workers.findIndex((sw: any) => sw.id === w.id);
+        if (idx !== -1) store.workers[idx] = { ...store.workers[idx], ...w };
+        else store.workers.push(w);
+      }
+
       res.status(200).json({ success: true, data: workers });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -2275,6 +2313,7 @@ export class WardOfficerController {
 
       // Persist worker directly to PostgreSQL database (returns exact DB ids & code)
       const savedWorker = await DbRepository.saveWorkerProfile(newWorker, passwordHash);
+      await TeamAttendanceService.ensureWorkerAuthCredentials(savedWorker, workerPassword, passwordHash);
 
       // Sync Profile & AuthProfile in memory with exact saved user_id
       const newProfile: any = {
@@ -2338,14 +2377,20 @@ export class WardOfficerController {
     try {
       const { id } = req.params;
       const { full_name, phone, username, designation, availability_status, skills } = req.body;
+      const officerWards = WardOfficerController.resolveOfficerWards(req);
 
+      const dbWorkers = await DbRepository.getWorkersList({}).catch(() => []);
+      const existingFromDb = dbWorkers.find((w: any) => w.id === id);
       const workerIndex = (store.workers || []).findIndex(w => w.id === id);
-      if (workerIndex === -1) {
+      const existing = existingFromDb || (workerIndex !== -1 ? store.workers[workerIndex] : null);
+      if (!existing) {
         res.status(404).json({ success: false, error: 'Worker not found' });
         return;
       }
-
-      const existing = store.workers[workerIndex];
+      if (officerWards.length > 0 && !officerWards.includes(Number(existing.ward_number))) {
+        res.status(403).json({ success: false, error: 'Cannot modify a worker outside your assigned ward.' });
+        return;
+      }
       const trimmedUsername = username !== undefined && String(username).trim() ? String(username).trim() : undefined;
       if (trimmedUsername) {
         if (/\s/.test(trimmedUsername)) {
@@ -2377,10 +2422,16 @@ export class WardOfficerController {
         updated_at: new Date().toISOString()
       };
 
-      store.workers[workerIndex] = updated;
+      store.workers = store.workers || [];
+      if (workerIndex !== -1) {
+        store.workers[workerIndex] = updated;
+      } else {
+        store.workers.push(updated);
+      }
 
       // Update in PostgreSQL
       await DbRepository.updateWorkerProfile(id, req.body);
+      await TeamAttendanceService.updateWorkerAuthCredentials(id, req.body);
 
       res.status(200).json({
         success: true,
@@ -2395,13 +2446,22 @@ export class WardOfficerController {
   public static async deleteWorker(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;
+      const officerWards = WardOfficerController.resolveOfficerWards(req);
+      const dbWorkers = await DbRepository.getWorkersList({}).catch(() => []);
+      const existingDb = dbWorkers.find((w: any) => w.id === id);
       const workerIndex = (store.workers || []).findIndex(w => w.id === id);
-      if (workerIndex === -1) {
+      const targetWorker = existingDb || (workerIndex !== -1 ? store.workers[workerIndex] : null);
+
+      if (!targetWorker) {
         res.status(404).json({ success: false, error: 'Worker not found' });
         return;
       }
+      if (officerWards.length > 0 && !officerWards.includes(Number(targetWorker.ward_number))) {
+        res.status(403).json({ success: false, error: 'Cannot remove a worker outside your assigned ward.' });
+        return;
+      }
 
-      const deleted = store.workers.splice(workerIndex, 1)[0];
+      const deleted = workerIndex !== -1 ? store.workers.splice(workerIndex, 1)[0] : targetWorker;
 
       // Remove from any teams
       (store.teams || []).forEach(team => {
@@ -2443,10 +2503,12 @@ export class WardOfficerController {
       ...dbTeams,
       ...(store.teams || []).filter(st => !dbTeams.some((dt: any) => dt.id === st.id))
     ];
-    const wardSpecificTeams = mergedTeams.filter((t: any) =>
-      activeWards.includes(Number(t.ward_number || targetWard))
+    const rawCandidateTeams = mergedTeams.filter((t: any) =>
+      activeWards.length === 0 || activeWards.includes(Number(t.ward_number))
     );
-    const rawCandidateTeams = wardSpecificTeams.length > 0 ? wardSpecificTeams : mergedTeams;
+    const scopedWorkers = activeWards.length === 0
+      ? allWorkers
+      : allWorkers.filter((w: any) => activeWards.includes(Number(w.ward_number)));
 
     // Deduplicate duplicate seeded/bootstrap teams (e.g. squad-w12-01 + team-1795626291428 sharing name & ward),
     // preferring the row whose worker_ids resolve against real worker_profiles and keeping alias_ids so assignments stay linked.
@@ -2703,8 +2765,8 @@ export class WardOfficerController {
 
       const aliasIdSet = new Set<string>([String(team.id), ...((team.alias_ids || []).map(String))]);
 
-      // Match initial members by worker_ids / temporary_leader_id
-      let matchedWorkers = allWorkers.filter(
+      // Match initial members strictly from ward-scoped workers by worker_ids / temporary_leader_id
+      let matchedWorkers = scopedWorkers.filter(
         (w: any) => teamMemberRawIds.has(String(w.id)) || (w.user_id && teamMemberRawIds.has(String(w.user_id)))
       );
 
@@ -2721,7 +2783,7 @@ export class WardOfficerController {
           }
         }
         const leaderNameLow = String(team.temporary_leader_name || '').trim().toLowerCase();
-        matchedWorkers = allWorkers.filter(
+        matchedWorkers = scopedWorkers.filter(
           (w: any) =>
             fallbackToks.has(String(w.id)) ||
             (w.user_id && fallbackToks.has(String(w.user_id))) ||
@@ -2902,26 +2964,50 @@ export class WardOfficerController {
 
         const latest = todayRows[0];
         if (latest) {
+          const valStatus = String(latest.validation_status || '').toLowerCase();
+          const attType = String(latest.attendance_type || '').toLowerCase();
+          const attStat = String(latest.attendance_status || '').toLowerCase();
+          const isAbsent = attType === 'absent' || attStat === 'absent' || valStatus === 'leader_absent';
+
+          if (isAbsent) {
+            return {
+              worker_id: m.id,
+              name: m.name,
+              worker_code: m.worker_code,
+              designation: m.designation,
+              is_leader: m.is_leader,
+              status: 'Absent (Marked by Leader)',
+              is_checked_in: false,
+              is_checked_out: false,
+              is_absent: true,
+              check_in_time: null,
+              check_out_time: null,
+              validation_status: 'leader_absent',
+              is_verified: false,
+              geofence_match_meters: '-'
+            };
+          }
+
           const hasCheckedOut =
             Boolean(latest.check_out_time) ||
-            String(latest.attendance_type || '').toLowerCase() === 'completed_for_day';
+            attType === 'completed_for_day';
           const checkInStr = toIstTimeStr(latest.check_in_time || latest.attendance_timestamp || latest.created_at);
           const checkOutStr = toIstTimeStr(latest.check_out_time);
           const distVal = Number(latest.distance_from_assignment_meters);
-          const valStatus = String(latest.validation_status || '').toLowerCase();
           return {
             worker_id: m.id,
             name: m.name,
             worker_code: m.worker_code,
             designation: m.designation,
             is_leader: m.is_leader,
-            status: hasCheckedOut ? 'Checked Out' : 'Working (Checked In)',
+            status: hasCheckedOut ? 'Checked Out' : (valStatus === 'leader_present' ? 'Present (Leader Marked)' : 'Working (Checked In)'),
             is_checked_in: true,
             is_checked_out: hasCheckedOut,
+            is_absent: false,
             check_in_time: checkInStr || '-',
             check_out_time: checkOutStr || null,
             validation_status: latest.validation_status || 'recorded',
-            is_verified: ['verified_match', 'verified', 'present', 'manual_approved'].includes(valStatus),
+            is_verified: ['verified_match', 'verified', 'present', 'manual_approved', 'leader_present'].includes(valStatus),
             geofence_match_meters: Number.isFinite(distVal) ? `${distVal.toFixed(1)}m` : '-'
           };
         }
@@ -2990,9 +3076,13 @@ export class WardOfficerController {
             const ass = assignmentMapById.get(String(r.assignment_id || '')) ||
               allAssignments.find((a: any) => String(a.id) === String(r.assignment_id || ''));
             const valStatus = String(r.validation_status || '').toLowerCase();
-            const hasOut =
+            const attType = String(r.attendance_type || '').toLowerCase();
+            const attStat = String(r.attendance_status || '').toLowerCase();
+            const isAbsent = attType === 'absent' || attStat === 'absent' || valStatus === 'leader_absent';
+            const hasOut = !isAbsent && (
               Boolean(r.check_out_time) ||
-              String(r.attendance_type || '').toLowerCase() === 'completed_for_day';
+              attType === 'completed_for_day'
+            );
             return {
               id: String(r.id),
               date: toIstDateStr(r.attendance_date || r.check_in_time || r.attendance_timestamp || r.created_at),
@@ -3000,11 +3090,11 @@ export class WardOfficerController {
               task_code: ass?.task_code || ass?.complaint_number || '-',
               task_title: ass?.title || 'Field Assignment',
               location_name: ass?.location_name || ass?.address || wardConfig.name,
-              check_in_time: toIstTimeStr(r.check_in_time || r.attendance_timestamp || r.created_at) || '-',
-              check_out_time: toIstTimeStr(r.check_out_time),
-              attendance_type: r.attendance_type || (hasOut ? 'completed_for_day' : 'check_in'),
+              check_in_time: isAbsent ? '-' : (toIstTimeStr(r.check_in_time || r.attendance_timestamp || r.created_at) || '-'),
+              check_out_time: isAbsent ? null : toIstTimeStr(r.check_out_time),
+              attendance_type: r.attendance_type || (isAbsent ? 'absent' : (hasOut ? 'completed_for_day' : 'check_in')),
               validation_status: r.validation_status || 'recorded',
-              is_verified: ['verified_match', 'verified', 'present', 'manual_approved'].includes(valStatus),
+              is_verified: !isAbsent && ['verified_match', 'verified', 'present', 'manual_approved', 'leader_present'].includes(valStatus),
               distance_meters: Number.isFinite(Number(r.distance_from_assignment_meters))
                 ? Number(Number(r.distance_from_assignment_meters).toFixed(1))
                 : null,
@@ -3386,86 +3476,140 @@ export class WardOfficerController {
       ]);
       const mergedTeams = [...dbTeams, ...(store.teams || []).filter(st => !dbTeams.some((dt: any) => dt.id === st.id))];
 
-      const compWardNum = Number(complaint.location?.ward_number || complaint.ward_number || 3);
-      const wardTeams = mergedTeams.filter((t: any) => Number(t.ward_number) === compWardNum || officerWards.includes(Number(t.ward_number)));
-      const candidateTeams = wardTeams.length > 0 ? wardTeams : mergedTeams;
+      const compWardNum = Number(complaint.location?.ward_number || complaint.ward_number || officerWards[0] || 3);
+      const allowedWards = officerWards.length > 0
+        ? (officerWards.includes(compWardNum) ? [compWardNum] : officerWards)
+        : [compWardNum];
+      const candidateTeamsRaw = mergedTeams.filter((t: any) => allowedWards.includes(Number(t.ward_number)));
+
+      // Deduplicate duplicate seeded/bootstrap teams in same ward sharing team_name
+      const dedupMap = new Map<string, any>();
+      const workerIdTokens = new Set<string>();
+      for (const w of allWorkers) {
+        if (w.id) workerIdTokens.add(String(w.id));
+        if (w.user_id) workerIdTokens.add(String(w.user_id));
+      }
+      for (const t of candidateTeamsRaw) {
+        const wIds: string[] = Array.isArray(t.worker_ids)
+          ? t.worker_ids.map(String)
+          : (typeof t.worker_ids === 'string' ? (() => { try { return JSON.parse(t.worker_ids).map(String); } catch { return []; } })() : []);
+        const validCount = wIds.filter(id => workerIdTokens.has(id)).length;
+        const key = `${Number(t.ward_number)}::${String(t.team_name || t.id).trim().toLowerCase()}`;
+        const prev = dedupMap.get(key);
+        if (!prev || validCount > prev._validCount || (validCount === prev._validCount && !String(t.id).startsWith('squad-'))) {
+          dedupMap.set(key, {
+            ...t,
+            _validCount: validCount,
+            alias_ids: Array.from(new Set([...(prev?.alias_ids || []), String(t.id)]))
+          });
+        } else {
+          prev.alias_ids = Array.from(new Set([...(prev.alias_ids || []), String(t.id)]));
+        }
+      }
+      const candidateTeams = Array.from(dedupMap.values());
 
       let dbAssignments: any[] = [];
+      let dbAttendance: any[] = [];
       if (isDbConnected()) {
         try {
-          const assRes = await pool.query('SELECT * FROM work_assignments ORDER BY created_at DESC');
+          const [assRes, attRes] = await Promise.all([
+            pool.query('SELECT * FROM work_assignments ORDER BY created_at DESC'),
+            pool.query(`SELECT DISTINCT worker_id FROM worker_attendance WHERE attendance_date = CURRENT_DATE AND COALESCE(attendance_type, 'check_in') <> 'absent'`).catch(() => ({ rows: [] as any[] }))
+          ]);
           dbAssignments = assRes.rows;
+          dbAttendance = attRes.rows;
         } catch { }
       }
+      const presentWorkerIdsToday = new Set(dbAttendance.map((a: any) => String(a.worker_id)));
       const allAssignments = [
         ...dbAssignments,
         ...(store.workAssignments || []).filter(sa => !dbAssignments.some(da => da.id === sa.id))
       ];
 
       const complaintCategory = (complaint.category_name || complaint.category || '').trim();
+      const compCatLower = complaintCategory.toLowerCase();
       const complaintLat = Number(complaint.latitude || complaint.location?.latitude || 20.9325);
       const complaintLng = Number(complaint.longitude || complaint.location?.longitude || 72.9280);
 
+      // Token matching helper for domain keywords (e.g. "Open Garbage Dumping" vs "Waste Collection & Dumping Clearance")
+      const categoryKeywords: string[] = Array.from(new Set<string>(
+        compCatLower.split(/[^a-z0-9]+/).filter((w: string) => w.length >= 3 && !['and', 'the', 'for', 'area', 'issue', 'open'].includes(w))
+      ));
+
       const scoredTeams = candidateTeams.map((team: any) => {
-        const teamAssignments = allAssignments.filter(a =>
-          ((a.team_id && a.team_id === team.id) || (a.team_name && a.team_name === team.team_name)) &&
-          ['assigned', 'in_progress', 'pending_review', 'under_review'].includes(a.status?.toLowerCase())
+        const teamAliases: string[] = team.alias_ids || [String(team.id)];
+        const teamHistoryAssignments = allAssignments.filter(a =>
+          (a.team_id && teamAliases.includes(String(a.team_id))) ||
+          (a.team_name && String(a.team_name).toLowerCase() === String(team.team_name || '').toLowerCase() && Number(a.ward_number || compWardNum) === Number(team.ward_number || compWardNum))
         );
-        const activeQueueCount = teamAssignments.length;
+        const activeAssignments = teamHistoryAssignments.filter(a =>
+          ['assigned', 'in_progress', 'pending_review', 'under_review'].includes(String(a.status || '').toLowerCase())
+        );
+        const resolvedAssignments = teamHistoryAssignments.filter(a =>
+          ['verified_complete', 'resolved', 'closed', 'completion_submitted'].includes(String(a.status || '').toLowerCase())
+        );
+        const activeQueueCount = activeAssignments.length;
+        const resolvedCount = resolvedAssignments.length;
         const isDispatched = activeQueueCount > 0;
 
-        // 1. Category Specialization (40% Weight)
+        const wIds: string[] = Array.isArray(team.worker_ids)
+          ? team.worker_ids.map(String)
+          : (typeof team.worker_ids === 'string' ? (() => { try { return JSON.parse(team.worker_ids).map(String); } catch { return []; } })() : []);
+        const validTeamMembers = allWorkers.filter((w: any) =>
+          (wIds.includes(String(w.id)) || (w.user_id && wIds.includes(String(w.user_id)))) &&
+          Number(w.ward_number) === Number(team.ward_number)
+        );
+        const memberCount = validTeamMembers.length > 0 ? validTeamMembers.length : (team.member_count || wIds.length || 1);
+        const presentTodayCount = validTeamMembers.filter((w: any) =>
+          presentWorkerIdsToday.has(String(w.id)) || (w.user_id && presentWorkerIdsToday.has(String(w.user_id)))
+        ).length;
+
+        // 1. Category Specialization (35% Weight)
         const specialized: string[] = Array.isArray(team.specialized_categories)
           ? team.specialized_categories
           : (team.work_type ? [team.work_type] : []);
-        
-        let categoryScore = 15;
-        let categoryReason = 'Generalist Squad (Can handle standard complaints)';
-        const isDirectSpecialist = specialized.some((sc: string) =>
-          sc.toLowerCase().includes(complaintCategory.toLowerCase()) ||
-          complaintCategory.toLowerCase().includes(sc.toLowerCase())
+        const specString = `${specialized.join(' ')} ${team.work_type || ''}`.toLowerCase();
+        const isExactSpecialist = specialized.some((sc: string) =>
+          sc.toLowerCase() === compCatLower ||
+          (compCatLower.length > 0 && sc.toLowerCase().includes(compCatLower)) ||
+          (sc.length > 0 && compCatLower.includes(sc.toLowerCase()))
         );
+        const matchedKeywordsCount = categoryKeywords.filter((kw: string) => specString.includes(kw)).length;
 
-        if (isDirectSpecialist) {
-          categoryScore = 40;
-          categoryReason = `🎯 Category Specialist for "${complaintCategory}"`;
-        } else if (team.work_type && (
-          team.work_type.toLowerCase().includes(complaintCategory.toLowerCase()) ||
-          complaintCategory.toLowerCase().includes(team.work_type.toLowerCase())
-        )) {
-          categoryScore = 30;
-          categoryReason = `Unit Specialization: ${team.work_type}`;
-        } else if (specialized.length === 0) {
-          categoryScore = 20;
-          categoryReason = 'All-purpose civic sanitation squad';
+        let categoryScore = 14;
+        let categoryReason = 'Generalist Squad (Standard civic task coverage)';
+        if (isExactSpecialist) {
+          categoryScore = 35;
+          categoryReason = `Category Specialist for "${complaintCategory}"`;
+        } else if (matchedKeywordsCount > 0) {
+          categoryScore = Math.min(32, 22 + matchedKeywordsCount * 4);
+          categoryReason = `Domain Alignment: ${team.work_type || specialized[0]}`;
         }
 
-        // 2. Real-time Availability (30% Weight)
-        let availabilityScore = 30;
-        let availabilityReason = '🟢 Available for Immediate Dispatch';
+        // 2. Availability & Active Workload (30% Weight)
+        let availabilityScore = 20;
+        let workloadScore = 10;
+        let availabilityReason = 'Available for Immediate Dispatch';
+        let workloadReason = 'Zero Active Task Queue (Optimal Load)';
         if (isDispatched) {
-          availabilityScore = 8;
-          availabilityReason = '🟠 Active on Field (Will queue next)';
+          availabilityScore = 6;
+          availabilityReason = `${activeQueueCount} active task${activeQueueCount > 1 ? 's' : ''} in field queue`;
+          workloadScore = activeQueueCount === 1 ? 6 : (activeQueueCount === 2 ? 3 : 0);
+          workloadReason = activeQueueCount === 1 ? 'Moderate load (1 active task)' : `High load (${activeQueueCount} active tasks)`;
         }
 
-        // 3. Workload Management (15% Weight)
-        let workloadScore = 15;
-        let workloadReason = '⚡ Zero Active Task Queue (Optimal Load)';
-        if (activeQueueCount === 1) {
-          workloadScore = 10;
-          workloadReason = '1 active task in squad queue';
-        } else if (activeQueueCount === 2) {
-          workloadScore = 5;
-          workloadReason = '2 active tasks in squad queue';
-        } else if (activeQueueCount >= 3) {
-          workloadScore = 0;
-          workloadReason = `${activeQueueCount} active tasks (High Load)`;
-        }
+        // 3. Squad Readiness & Historical Performance (20% Weight)
+        const readinessScore = Math.min(10, memberCount * 2 + presentTodayCount * 2);
+        const historyScore = Math.min(10, resolvedCount * 2);
+        const performanceReason = resolvedCount > 0
+          ? `${resolvedCount} resolved task${resolvedCount > 1 ? 's' : ''} · ${memberCount} member${memberCount > 1 ? 's' : ''}`
+          : `${memberCount} squad member${memberCount > 1 ? 's' : ''} ready`;
 
         // 4. Nearest Proximity / Distance (15% Weight)
-        const teamLat = Number(team.current_location?.latitude || team.depot_latitude || (20.9300 + (Number(team.ward_number) || 3) * 0.002));
-        const teamLng = Number(team.current_location?.longitude || team.depot_longitude || (72.9250 + (Number(team.ward_number) || 3) * 0.002));
-        
+        const latestTask = activeAssignments[0] || teamHistoryAssignments[0];
+        const teamLat = Number(team.current_location?.latitude || latestTask?.latitude || team.depot_latitude || (20.9300 + (Number(team.ward_number) || 3) * 0.002));
+        const teamLng = Number(team.current_location?.longitude || latestTask?.longitude || team.depot_longitude || (72.9250 + (Number(team.ward_number) || 3) * 0.002));
+
         const R = 6371e3;
         const phi1 = (complaintLat * Math.PI) / 180;
         const phi2 = (teamLat * Math.PI) / 180;
@@ -3477,59 +3621,72 @@ export class WardOfficerController {
         const cDist = 2 * Math.atan2(Math.sqrt(aDist), Math.sqrt(1 - aDist));
         const distanceMeters = Math.round(R * cDist);
 
-        let proximityScore = 5;
+        let proximityScore = 4;
         let proximityReason = `${(distanceMeters / 1000).toFixed(1)}km from site`;
         if (distanceMeters <= 500) {
           proximityScore = 15;
-          proximityReason = `📍 Immediate proximity (${distanceMeters}m away)`;
+          proximityReason = `Immediate proximity (${distanceMeters}m away)`;
         } else if (distanceMeters <= 1200) {
           proximityScore = 12;
-          proximityReason = `📍 Nearby (${(distanceMeters / 1000).toFixed(1)}km away)`;
+          proximityReason = `Nearby (${(distanceMeters / 1000).toFixed(1)}km away)`;
         } else if (distanceMeters <= 3000) {
           proximityScore = 8;
-          proximityReason = `📍 ${(distanceMeters / 1000).toFixed(1)}km from site`;
+          proximityReason = `${(distanceMeters / 1000).toFixed(1)}km from site`;
         }
 
-        const totalScore = Math.min(100, Math.round(categoryScore + availabilityScore + workloadScore + proximityScore));
+        const totalScore = Math.min(100, Math.round(categoryScore + availabilityScore + workloadScore + readinessScore + historyScore + proximityScore));
 
         const matchReasons = [
           categoryReason,
           availabilityReason,
+          performanceReason,
           proximityReason,
           workloadReason
         ].filter(Boolean);
 
-        const leaderName = team.temporary_leader_name || team.leader_name || (team.members?.[0]?.name) || 'Designated Leader';
-        const memberCount = team.member_count || (Array.isArray(team.worker_ids) ? team.worker_ids.length : 1);
+        const leaderWorker = validTeamMembers.find((w: any) =>
+          w.id === team.temporary_leader_id || w.user_id === team.temporary_leader_id
+        ) || validTeamMembers[0];
+        const leaderName = leaderWorker?.full_name || team.temporary_leader_name || team.leader_name || 'Designated Leader';
 
         return {
           id: team.id,
           team_name: team.team_name || team.name,
           ward_number: team.ward_number || compWardNum,
-          temporary_leader_id: team.temporary_leader_id,
+          temporary_leader_id: team.temporary_leader_id || leaderWorker?.id,
           temporary_leader_name: leaderName,
           leader_name: leaderName,
           member_count: memberCount,
-          worker_ids: team.worker_ids || [],
+          worker_ids: validTeamMembers.length > 0 ? validTeamMembers.map((w: any) => w.id) : wIds,
           work_type: team.work_type || 'General Civic Sanitation Squad',
           specialized_categories: specialized,
           recommendation_score: totalScore,
           match_score: totalScore,
-          category_match: isDirectSpecialist,
+          category_match: isExactSpecialist || matchedKeywordsCount > 0,
+          is_top_recommendation: false,
           match_reasons: matchReasons,
           distance_meters: distanceMeters,
           active_tasks_count: activeQueueCount,
+          resolved_tasks_count: resolvedCount,
           is_available: !isDispatched,
           score_breakdown: {
             category_match: categoryScore,
             availability: availabilityScore,
             workload: workloadScore,
+            readiness_and_history: readinessScore + historyScore,
             proximity: proximityScore
           }
         };
       });
 
-      scoredTeams.sort((a, b) => b.recommendation_score - a.recommendation_score);
+      scoredTeams.sort((a, b) =>
+        (b.recommendation_score - a.recommendation_score) ||
+        (a.active_tasks_count - b.active_tasks_count) ||
+        (b.resolved_tasks_count - a.resolved_tasks_count) ||
+        (b.member_count - a.member_count) ||
+        (a.distance_meters - b.distance_meters) ||
+        String(a.team_name).localeCompare(String(b.team_name))
+      );
       if (scoredTeams.length > 0) {
         (scoredTeams[0] as any).is_top_recommendation = true;
       }
@@ -4973,8 +5130,12 @@ export class WardOfficerController {
         res.status(400).json({ success: false, error: 'worker_id is required' });
         return;
       }
+      const officerWards = WardOfficerController.resolveOfficerWards(req);
       const dbWorkers = await DbRepository.getWorkersList({}).catch(() => []);
-      const worker = dbWorkers.find((w: any) => w.id === worker_id || w.user_id === worker_id);
+      const worker = dbWorkers.find((w: any) =>
+        (w.id === worker_id || w.user_id === worker_id) &&
+        (officerWards.length === 0 || officerWards.includes(Number(w.ward_number)))
+      );
       if (!worker) {
         res.status(404).json({ success: false, error: 'Worker not found' });
         return;

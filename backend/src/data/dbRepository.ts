@@ -355,7 +355,7 @@ export class DbRepository {
             locality: row.locality || 'Navsari',
             ward_number: row.ward_number || 3,
             role: resolvedRole,
-            is_active: row.is_active,
+            is_active: row.is_active !== false,
             created_at: row.created_at,
             updated_at: row.updated_at
           };
@@ -369,6 +369,80 @@ export class DbRepository {
             account_status: row.account_status || 'active',
             created_at: row.created_at,
             updated_at: row.updated_at
+          };
+          return { profile, authProfile };
+        }
+
+        // Direct fallback lookup in worker_profiles if profile row is missing or unlinked
+        const wpFallback = await pool.query(
+          `SELECT wp.*, p.full_name as p_full_name, p.phone as p_phone, p.email as p_email, p.avatar_url as p_avatar_url,
+                  p.preferred_language as p_lang, p.address as p_address, p.locality as p_locality, p.is_active as p_is_active,
+                  a.password_hash as a_password_hash, a.plain_password as a_plain_password, a.account_status as a_account_status
+           FROM worker_profiles wp
+           LEFT JOIN profiles p ON p.id = wp.user_id
+           LEFT JOIN citizen_auth_profiles a ON a.user_id = wp.user_id
+           WHERE LOWER(TRIM(COALESCE(wp.username, ''))) = LOWER($1)
+              OR LOWER(TRIM(COALESCE(wp.worker_code, ''))) = LOWER($1)
+              OR ($2 <> '' AND RIGHT(REGEXP_REPLACE(COALESCE(p.phone, ''), '[^0-9]', '', 'g'), 10) = $2)
+           ORDER BY wp.created_at DESC
+           LIMIT 1`,
+          [trimmed, tenDigits]
+        );
+
+        if (wpFallback.rows.length > 0) {
+          const wrow = wpFallback.rows[0];
+          const plainPass = wrow.a_plain_password || wrow.plain_password || 'Worker@123';
+          const effectiveUserId = wrow.user_id || wrow.id;
+          const passwordHash = wrow.a_password_hash || (await bcrypt.hash(plainPass, 10));
+          const wardNum = Number(wrow.ward_number || 3);
+          const resolvedName = wrow.p_full_name || wrow.username || wrow.worker_code || 'Municipal Worker';
+          const resolvedPhone = wrow.p_phone || `+91${String(Math.floor(9000000000 + Math.random() * 999999999))}`;
+
+          // Auto-heal missing profiles & citizen_auth_profiles rows silently so future logins & FK joins succeed
+          if (!wrow.p_full_name && this.isValidUUID(effectiveUserId)) {
+            await pool.query(
+              `INSERT INTO profiles (id, full_name, phone, username, plain_password, address, locality, ward_number, role, is_active)
+               VALUES ($1, $2, $3, $4, $5, 'Navsari Municipal Staff Quarters', $6, $7, 'worker', TRUE)
+               ON CONFLICT (id) DO NOTHING`,
+              [effectiveUserId, resolvedName, resolvedPhone, wrow.username || wrow.worker_code, plainPass, `Ward ${wardNum}`, wardNum]
+            ).catch(() => {});
+          }
+          if (!wrow.a_password_hash && this.isValidUUID(effectiveUserId)) {
+            await pool.query(
+              `INSERT INTO citizen_auth_profiles (id, user_id, mobile_number, password_hash, plain_password, mobile_verified, account_status)
+               VALUES ($1, $2, $3, $4, $5, TRUE, 'active')
+               ON CONFLICT (user_id) DO NOTHING`,
+              [randomUUID(), effectiveUserId, resolvedPhone, passwordHash, plainPass]
+            ).catch(() => {});
+          }
+
+          const profile: any = {
+            id: effectiveUserId,
+            full_name: resolvedName,
+            phone: resolvedPhone,
+            email: wrow.p_email || '',
+            username: wrow.username || wrow.worker_code,
+            plain_password: plainPass,
+            avatar_url: wrow.p_avatar_url || 'https://images.unsplash.com/photo-1544717305-2782549b5136?auto=format&fit=crop&w=256&q=80',
+            preferred_language: wrow.p_lang || 'gu',
+            address: wrow.p_address || 'Navsari Municipal Staff Quarters',
+            locality: wrow.p_locality || `Ward ${wardNum}`,
+            ward_number: wardNum,
+            role: 'worker',
+            is_active: wrow.p_is_active !== false,
+            created_at: wrow.created_at,
+            updated_at: wrow.updated_at || wrow.created_at
+          };
+          const authProfile: any = {
+            id: `auth-${effectiveUserId}`,
+            user_id: effectiveUserId,
+            mobile_number: resolvedPhone,
+            password_hash: passwordHash,
+            plain_password: plainPass,
+            mobile_verified: true,
+            account_status: wrow.a_account_status || 'active',
+            created_at: wrow.created_at,
+            updated_at: wrow.updated_at || wrow.created_at
           };
           return { profile, authProfile };
         }
@@ -6218,7 +6292,44 @@ export class DbRepository {
         ALTER TABLE worker_attendance ADD COLUMN IF NOT EXISTS check_out_latitude NUMERIC(10, 7);
         ALTER TABLE worker_attendance ADD COLUMN IF NOT EXISTS check_out_longitude NUMERIC(10, 7);
         ALTER TABLE worker_attendance ADD COLUMN IF NOT EXISTS attendance_date DATE DEFAULT CURRENT_DATE;
+        ALTER TABLE worker_attendance ADD COLUMN IF NOT EXISTS attendance_status VARCHAR(50);
+        ALTER TABLE worker_attendance ADD COLUMN IF NOT EXISTS marked_by VARCHAR(150);
       `);
+
+      // Backfill missing profiles & citizen_auth_profiles for any orphan worker_profiles rows so every worker can log in
+      await pool.query(`
+        INSERT INTO profiles (id, full_name, phone, username, plain_password, address, locality, ward_number, role, is_active)
+        SELECT wp.user_id,
+               COALESCE(wp.username, wp.worker_code, 'Sanitation Worker'),
+               '+91' || LPAD((FLOOR(RANDOM() * 900000000) + 9000000000)::bigint::text, 10, '9'),
+               COALESCE(wp.username, wp.worker_code),
+               COALESCE(wp.plain_password, 'Worker@123'),
+               'Navsari Municipal Staff Quarters',
+               COALESCE(wp.ward_name, 'Ward ' || COALESCE(wp.ward_number, 3)::text),
+               COALESCE(wp.ward_number, 3),
+               'worker',
+               TRUE
+        FROM worker_profiles wp
+        LEFT JOIN profiles p ON p.id = wp.user_id
+        WHERE p.id IS NULL AND wp.user_id IS NOT NULL
+        ON CONFLICT (id) DO NOTHING
+      `).catch(() => {});
+
+      await pool.query(`
+        INSERT INTO citizen_auth_profiles (id, user_id, mobile_number, password_hash, plain_password, mobile_verified, account_status)
+        SELECT gen_random_uuid(),
+               wp.user_id,
+               p.phone,
+               '',
+               COALESCE(wp.plain_password, p.plain_password, 'Worker@123'),
+               TRUE,
+               'active'
+        FROM worker_profiles wp
+        JOIN profiles p ON p.id = wp.user_id
+        LEFT JOIN citizen_auth_profiles a ON a.user_id = wp.user_id
+        WHERE a.id IS NULL AND wp.user_id IS NOT NULL
+        ON CONFLICT (user_id) DO NOTHING
+      `).catch(() => {});
 
       // 2. Ensure worker_teams table exists and has VARCHAR ids + work_type
       await pool.query(`
@@ -7147,7 +7258,13 @@ export class DbRepository {
     if (isDbConnected()) {
       try {
         let sql = `
-          SELECT wp.*, p.full_name, p.phone, p.email, p.avatar_url, p.address, p.locality,
+          SELECT wp.*,
+                 COALESCE(p.full_name, wp.username, wp.worker_code) as full_name,
+                 COALESCE(p.phone, '') as phone,
+                 p.email,
+                 p.avatar_url,
+                 p.address,
+                 p.locality,
                  COALESCE(wp.designation, wd.designation_name, 'Sanitation Worker') as designation_label,
                  COALESCE(wp.username, p.username, wp.worker_code) as worker_username,
                  COALESCE(wp.plain_password, p.plain_password, 'Worker@123') as worker_plain_password,
@@ -7170,7 +7287,7 @@ export class DbRepository {
                   ORDER BY wa.created_at DESC
                   LIMIT 1) as live_active_task_title
           FROM worker_profiles wp
-          JOIN profiles p ON p.id = wp.user_id
+          LEFT JOIN profiles p ON p.id = wp.user_id
           LEFT JOIN worker_designations wd ON wd.id = wp.primary_designation_id
           WHERE COALESCE(p.is_active, TRUE) = TRUE
         `;
@@ -7186,7 +7303,7 @@ export class DbRepository {
         }
         if (filters?.search && filters.search.trim()) {
           values.push(`%${filters.search.trim().toLowerCase()}%`);
-          sql += ` AND (LOWER(p.full_name) LIKE $${values.length} OR LOWER(wp.worker_code) LIKE $${values.length} OR LOWER(COALESCE(wp.designation, '')) LIKE $${values.length})`;
+          sql += ` AND (LOWER(COALESCE(p.full_name, wp.username, '')) LIKE $${values.length} OR LOWER(wp.worker_code) LIKE $${values.length} OR LOWER(COALESCE(wp.designation, '')) LIKE $${values.length})`;
         }
 
         sql += ` ORDER BY wp.created_at DESC`;
@@ -7234,7 +7351,7 @@ export class DbRepository {
       }
     }
 
-    // Fallback to in-memory store
+    // Fallback to in-memory store (strictly enforce ward filter!)
     let workers = (store.workers || []).map(w => {
       const activeWa = (store.workAssignments || []).find((wa) =>
         !['verified_complete', 'closed', 'resolved', 'cancelled', 'reassigned'].includes(wa.status) &&
@@ -7251,6 +7368,9 @@ export class DbRepository {
         active_task_title: activeWa ? activeWa.title : undefined
       };
     });
+    if (filters?.ward_number) {
+      workers = workers.filter(w => Number(w.ward_number) === Number(filters.ward_number));
+    }
     if (filters?.availability && filters.availability !== 'all') {
       workers = workers.filter(w => w.availability_status === filters.availability);
     }
@@ -7526,6 +7646,9 @@ export class DbRepository {
       } catch (err: any) {
         console.error('[DB REPO ERROR - getTeamsList]:', err.message);
       }
+    }
+    if (wardNumber) {
+      return (store.teams || []).filter((t: any) => Number(t.ward_number) === Number(wardNumber));
     }
     return store.teams || [];
   }

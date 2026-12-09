@@ -375,14 +375,16 @@ export const ComplaintViewModal: React.FC<ComplaintViewModalProps> = ({
               if (cat.includes('toilet') || cat.includes('urinal') || cat.includes('washroom')) {
                 return wt.includes('toilet');
               }
-              return wt.includes('general');
+              return false;
             };
 
             const sortedTeamsList = [...teamsList].sort((a, b) => {
+              const scoreDiff = (b.recommendation_score || 0) - (a.recommendation_score || 0);
+              if (scoreDiff !== 0) return scoreDiff;
               const activeCountA = a.active_tasks_count || 0;
               const activeCountB = b.active_tasks_count || 0;
-              const matchA = matchesCategory(a.work_type, complaintCategory);
-              const matchB = matchesCategory(b.work_type, complaintCategory);
+              const matchA = Boolean(a.category_match) || matchesCategory(a.work_type, complaintCategory);
+              const matchB = Boolean(b.category_match) || matchesCategory(b.work_type, complaintCategory);
 
               if (isUrgent) {
                 // Urgent: squads with 0 active tasks (idle / available) are prioritized first
@@ -398,6 +400,9 @@ export const ComplaintViewModal: React.FC<ComplaintViewModalProps> = ({
                 return activeCountA - activeCountB;
               }
             });
+
+            const explicitTop = sortedTeamsList.find(t => Boolean(t.is_top_recommendation));
+            const bestTeamId = explicitTop?.id || sortedTeamsList[0]?.id;
 
             return (
             <form onSubmit={handleAssignTeam} className="p-5 rounded-2xl bg-slate-50 border border-slate-200 space-y-4 animate-in fade-in duration-150">
@@ -427,7 +432,8 @@ export const ComplaintViewModal: React.FC<ComplaintViewModalProps> = ({
                   const memberCount = (team.worker_ids || []).length;
                   const leaderWorker = workersList.find(w => w.id === team.temporary_leader_id);
                   const activeTasks = team.active_tasks_count || 0;
-                  const isMatch = matchesCategory(team.work_type, complaintCategory);
+                  const isBestMatch = team.id === bestTeamId;
+                  const isCatMatch = Boolean(team.category_match) || matchesCategory(team.work_type, complaintCategory);
 
                   return (
                     <div
@@ -436,6 +442,8 @@ export const ComplaintViewModal: React.FC<ComplaintViewModalProps> = ({
                       className={`p-4 rounded-2xl border-2 transition cursor-pointer flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${
                         isSelected
                           ? 'border-[#095c54] bg-[#e6f4f1]/40 shadow-xs'
+                          : isBestMatch
+                          ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
                           : 'border-slate-200 bg-white hover:border-slate-300'
                       }`}
                     >
@@ -457,12 +465,15 @@ export const ComplaintViewModal: React.FC<ComplaintViewModalProps> = ({
                             <span className="px-2 py-0.2 rounded-md bg-emerald-50 text-[10px] font-bold text-emerald-800 border border-emerald-200">
                               {memberCount} Workers
                             </span>
-                            {/* Specialization Match Badge */}
-                            {isMatch && (
-                              <span className="px-2 py-0.2 rounded-md bg-teal-50 text-[10px] font-black text-teal-800 border border-teal-200 flex items-center gap-1">
+                            {isBestMatch ? (
+                              <span className="px-2 py-0.2 rounded-md bg-amber-100 text-[10px] font-black text-amber-900 border border-amber-300 flex items-center gap-1">
                                 <span>🎯 Best Match</span>
                               </span>
-                            )}
+                            ) : isCatMatch ? (
+                              <span className="px-2 py-0.2 rounded-md bg-teal-50 text-[10px] font-bold text-teal-800 border border-teal-200 flex items-center gap-1">
+                                <span>✓ Category Match</span>
+                              </span>
+                            ) : null}
                             {/* Workload Badge */}
                             <span
                               className={`px-2 py-0.2 rounded-md text-[10px] font-black border ${

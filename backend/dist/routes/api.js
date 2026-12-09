@@ -181,6 +181,8 @@ exports.apiRouter.post('/worker/assignments/:id/evidence', softAuthenticate, wor
 // 6. Temporary Team Leader Actions (Strictly Authorized)
 exports.apiRouter.post('/worker/assignments/:id/completion-report', softAuthenticate, workerController_js_1.WorkerController.submitCompletionReport);
 exports.apiRouter.get('/worker/assignments/:id/team', softAuthenticate, workerController_js_1.WorkerController.getTeamManagement);
+exports.apiRouter.get('/worker/assignments/:id/team-attendance', softAuthenticate, workerController_js_1.WorkerController.getTeamAttendance);
+exports.apiRouter.post('/worker/assignments/:id/team-attendance', softAuthenticate, workerController_js_1.WorkerController.markTeamMemberAttendance);
 // 7. Directory & Designations (NMC & Ward)
 exports.apiRouter.get('/worker/meta/designations', softAuthenticate, workerController_js_1.WorkerController.getDesignations);
 exports.apiRouter.get('/worker/directory', softAuthenticate, workerController_js_1.WorkerController.getWorkersDirectory);

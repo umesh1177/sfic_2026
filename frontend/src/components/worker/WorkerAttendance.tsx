@@ -80,6 +80,14 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
       const res = await api.getWorkerAttendanceHistory();
       if (res.data) {
         setAttendanceHistory(res.data);
+        const todayStr = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date());
+        const todayForTask = res.data.find((r: any) =>
+          (!selectedTaskId || r.assignment_id === selectedTaskId) &&
+          new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Kolkata' }).format(new Date(r.attendance_timestamp || r.created_at)) === todayStr
+        );
+        if (todayForTask) {
+          setLatestAttendance(todayForTask);
+        }
       }
     } catch (err: any) {
       console.warn('Could not fetch attendance history:', err.message);
@@ -91,7 +99,7 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
   useEffect(() => {
     fetchLiveLocation();
     loadAttendanceHistory();
-  }, []);
+  }, [selectedTaskId]);
 
   useRealtimeRefresh(['attendance', 'assignments', 'workers', 'teams'], () => {
     loadAttendanceHistory();
@@ -296,33 +304,54 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
               <span>Location Verification Status</span>
             </h3>
 
-            {latestAttendance ? (
+            {latestAttendance ? (() => {
+              const attAny: any = latestAttendance;
+              const isAbsent = attAny.attendance_type === 'absent' || attAny.attendance_status === 'absent' || attAny.validation_status === 'leader_absent';
+              const isVerified = !isAbsent && (String(attAny.validation_status || '').includes('verified') || attAny.validation_status === 'leader_present' || attAny.attendance_status === 'present');
+              return (
               <div className={`p-4 rounded-2xl border ${
-                latestAttendance.validation_status === 'verified_match'
+                isAbsent
+                  ? 'bg-rose-50 border-rose-200 text-rose-900'
+                  : isVerified
                   ? 'bg-[#ecfdf5] border-[#a7f3d0] text-[#047857]'
                   : 'bg-amber-50 border-amber-300 text-amber-900'
               }`}>
                 <div className="flex items-center gap-2 font-bold text-sm">
-                  <CheckCircle2 className="w-5 h-5 text-[#047857] shrink-0" />
-                  <span className="capitalize">{latestAttendance.validation_status.replace('_', ' ')}</span>
+                  {isAbsent ? (
+                    <AlertTriangle className="w-5 h-5 text-rose-600 shrink-0" />
+                  ) : (
+                    <CheckCircle2 className="w-5 h-5 text-[#047857] shrink-0" />
+                  )}
+                  <span className="capitalize">
+                    {isAbsent
+                      ? 'Marked Absent by Team Leader'
+                      : attAny.validation_status === 'leader_present'
+                      ? 'Marked Present by Team Leader'
+                      : String(attAny.validation_status || '').replace('_', ' ')}
+                  </span>
                 </div>
-                <p className="text-xs mt-1 font-medium">{latestAttendance.validation_reason}</p>
+                <p className="text-xs mt-1 font-medium">{attAny.validation_reason}</p>
                 <div className="mt-3 pt-2 border-t border-slate-200/60 text-xs space-y-1">
                   <div className="flex justify-between">
-                    <span className="text-[#64748b]">Distance from Task Site:</span>
-                    <span className="font-bold">{latestAttendance.distance_from_assignment_meters} meters</span>
+                    <span className="text-[#64748b]">Method / Distance:</span>
+                    <span className="font-bold">
+                      {attAny.attendance_method === 'leader_marked'
+                        ? (attAny.marked_by ? `Marked by ${attAny.marked_by}` : 'Team Leader Attendance')
+                        : `${attAny.distance_from_assignment_meters} meters`}
+                    </span>
                   </div>
                   <div className="flex justify-between">
                     <span className="text-[#64748b]">Allowed Geofence Radius:</span>
-                    <span className="font-bold">{latestAttendance.geofence_radius_meters} meters</span>
+                    <span className="font-bold">{attAny.geofence_radius_meters} meters</span>
                   </div>
                   <div className="flex justify-between">
-                    <span className="text-[#64748b]">Punch Time:</span>
-                    <span className="font-mono">{new Date(latestAttendance.attendance_timestamp || latestAttendance.created_at).toLocaleTimeString()}</span>
+                    <span className="text-[#64748b]">Recorded Time:</span>
+                    <span className="font-mono">{new Date(attAny.attendance_timestamp || attAny.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}</span>
                   </div>
                 </div>
               </div>
-            ) : (
+              );
+            })() : (
               <div className="p-6 text-center text-[#64748b] bg-[#f8faf9] rounded-2xl border border-[#e2e8f0]">
                 <Clock className="w-8 h-8 mx-auto text-slate-300 mb-2" />
                 <p className="text-xs font-bold text-[#0f2925]">No punch-in recorded yet for this session</p>
@@ -346,7 +375,10 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
                 <p className="text-xs text-slate-400">No historical records found.</p>
               ) : (
                 <div className="space-y-2 max-h-60 overflow-y-auto">
-                  {attendanceHistory.slice(0, 4).map((att) => (
+                  {attendanceHistory.slice(0, 6).map((att: any) => {
+                    const isAbsent = att.attendance_type === 'absent' || att.attendance_status === 'absent' || att.validation_status === 'leader_absent';
+                    const isPresent = !isAbsent && (String(att.validation_status || '').includes('verified') || att.validation_status === 'leader_present' || att.attendance_status === 'present');
+                    return (
                     <div
                       key={att.id}
                       className="p-2.5 bg-slate-50 rounded-xl border border-slate-100 flex items-center justify-between text-xs"
@@ -356,18 +388,22 @@ export const WorkerAttendance: React.FC<WorkerAttendanceProps> = ({
                           {new Date(att.attendance_timestamp || att.created_at).toLocaleDateString('en-IN', { timeZone: 'Asia/Kolkata', day: '2-digit', month: 'short', year: 'numeric' })}
                         </span>
                         <span className="text-slate-500 text-[11px]">
-                          {new Date(att.attendance_timestamp || att.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} • {att.distance_from_assignment_meters}m
+                          {isAbsent
+                            ? (att.marked_by ? `Marked by ${att.marked_by}` : 'Marked by Team Leader')
+                            : `${new Date(att.attendance_timestamp || att.created_at).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })} • ${att.attendance_method === 'leader_marked' ? 'Leader Marked' : `${att.distance_from_assignment_meters}m`}`}
                         </span>
                       </div>
                       <span className={`text-[10px] font-bold px-2 py-0.5 rounded-full ${
-                        att.validation_status.includes('verified')
+                        isAbsent
+                          ? 'bg-rose-100 text-rose-800'
+                          : isPresent
                           ? 'bg-emerald-100 text-emerald-800'
                           : 'bg-amber-100 text-amber-800'
                       }`}>
-                        {att.validation_status.replace('_', ' ')}
+                        {isAbsent ? 'Marked Absent' : (att.validation_status === 'leader_present' ? 'Present (Leader)' : String(att.validation_status || 'recorded').replace('_', ' '))}
                       </span>
                     </div>
-                  ))}
+                  );})}
                 </div>
               )}
             </div>

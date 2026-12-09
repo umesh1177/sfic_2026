@@ -1013,6 +1013,50 @@ class ApiService {
     return this.request<{ success: boolean; data: { assignment: WorkAssignment; team_members: WorkAssignmentMember[] } }>(`/worker/assignments/${assignmentId}/team`);
   }
 
+  async getTeamAttendance(assignmentId: string) {
+    return this.request<{
+      success: boolean;
+      data: {
+        assignment: WorkAssignment | null;
+        members: Array<{
+          worker_id: string;
+          user_id?: string | null;
+          worker_name: string;
+          worker_code: string;
+          worker_phone?: string;
+          designation_name?: string;
+          temporary_leader: boolean;
+          assignment_status?: string;
+          attendance_status: 'present' | 'absent' | 'pending';
+          validation_status?: string | null;
+          attendance_method?: string | null;
+          marked_by?: string | null;
+          check_in_time?: string | null;
+          check_out_time?: string | null;
+          check_in_display?: string | null;
+          check_out_display?: string | null;
+          distance_from_assignment_meters?: number | null;
+        }>;
+        summary: { total: number; present: number; absent: number; pending: number };
+      };
+    }>(`/worker/assignments/${assignmentId}/team-attendance`);
+  }
+
+  async markTeamMemberAttendance(assignmentId: string, workerId: string, status: 'present' | 'absent') {
+    return this.request<{
+      success: boolean;
+      message: string;
+      data: {
+        success: boolean;
+        members: any[];
+        summary: { total: number; present: number; absent: number; pending: number };
+      };
+    }>(`/worker/assignments/${assignmentId}/team-attendance`, {
+      method: 'POST',
+      body: JSON.stringify({ worker_id: workerId, status })
+    });
+  }
+
   async getWorkerDesignations() {
     return this.request<{ success: boolean; data: WorkerDesignation[] }>('/worker/meta/designations');
   }

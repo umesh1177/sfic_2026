@@ -1430,8 +1430,17 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                 return dayGroups.map((group, dayIdx) => {
                   const dayKey = `att-day-${group.dateKey}`;
                   const isExpanded = expandedAttendanceDays[dayKey] !== undefined ? expandedAttendanceDays[dayKey] : (dayIdx === 0 || dayIdx === dayGroups.length - 1);
+                  const isAbsentRecord = (r: any) =>
+                    Boolean(r) && (
+                      r.attendance_type === 'absent' ||
+                      r.attendance_status === 'absent' ||
+                      r.validation_status === 'leader_absent'
+                    );
                   const verifiedCount = members.filter((m: any) =>
-                    group.records.some((r: any) => r.worker_id === m.worker_id || r.worker_id === m.id)
+                    group.records.some((r: any) => (r.worker_id === m.worker_id || r.worker_id === m.id) && !isAbsentRecord(r))
+                  ).length;
+                  const absentCount = members.filter((m: any) =>
+                    group.records.some((r: any) => (r.worker_id === m.worker_id || r.worker_id === m.id) && isAbsentRecord(r))
                   ).length;
 
                   return (
@@ -1457,6 +1466,11 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                         </div>
 
                         <div className="flex items-center justify-between sm:justify-end gap-2 shrink-0">
+                          {absentCount > 0 && (
+                            <span className="px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider bg-rose-100 text-rose-800 border border-rose-300">
+                              ✕ {absentCount} Absent
+                            </span>
+                          )}
                           <span className={`px-2.5 py-1 rounded-full text-[10px] font-black uppercase tracking-wider ${
                             verifiedCount > 0
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
@@ -1477,7 +1491,9 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                           <div className="md:hidden divide-y divide-slate-100">
                             {members.map((member: any, idx: number) => {
                               const attRec = group.records.find((r: any) => r.worker_id === member.worker_id || r.worker_id === member.id);
-                              const isPresent = !!attRec;
+                              const isAbsent = isAbsentRecord(attRec);
+                              const isPresent = Boolean(attRec && !isAbsent);
+                              const isLeaderMarked = attRec?.attendance_method === 'leader_marked' || attRec?.validation_status === 'leader_present' || attRec?.validation_status === 'leader_absent';
                               return (
                                 <div key={idx} className="p-3 flex items-center justify-between gap-2">
                                   <div className="min-w-0 space-y-0.5">
@@ -1492,7 +1508,11 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                       )}
                                     </div>
                                     <div className="text-[10px] text-slate-500 font-mono space-y-0.5">
-                                      {isPresent ? (
+                                      {isAbsent ? (
+                                        <div className="italic text-rose-600 font-sans font-semibold">
+                                          Marked Absent{attRec?.marked_by ? ` by ${attRec.marked_by}` : ' by Team Leader'}
+                                        </div>
+                                      ) : isPresent ? (
                                         <>
                                           <div className="flex items-center gap-1 text-slate-700">
                                             <span className="font-bold text-emerald-700">In:</span>{' '}
@@ -1501,7 +1521,7 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                               minute: '2-digit',
                                               timeZone: 'Asia/Kolkata'
                                             })}{' '}
-                                            · {attRec.distance_from_assignment_meters ? attRec.distance_from_assignment_meters.toFixed(1) : '14.2'}m
+                                            {isLeaderMarked ? '· Leader Verified' : `· ${attRec.distance_from_assignment_meters ? attRec.distance_from_assignment_meters.toFixed(1) : '14.2'}m`}
                                           </div>
                                           <div>
                                             <span className="font-bold text-blue-700">Out:</span>{' '}
@@ -1521,7 +1541,11 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                       )}
                                     </div>
                                   </div>
-                                  {isPresent ? (
+                                  {isAbsent ? (
+                                    <span className="px-2 py-0.5 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] border border-rose-200 shrink-0">
+                                      ✕ Absent
+                                    </span>
+                                  ) : isPresent ? (
                                     <span className="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px] shrink-0">
                                       ✓ Present
                                     </span>
@@ -1544,14 +1568,16 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                   <th className="py-2.5 px-3">Role</th>
                                   <th className="py-2.5 px-3">Check-in Time</th>
                                   <th className="py-2.5 px-3">Check-out Time</th>
-                                  <th className="py-2.5 px-3">GPS Distance to Site</th>
+                                  <th className="py-2.5 px-3">GPS Distance / Method</th>
                                   <th className="py-2.5 px-3 text-right">Verification Status</th>
                                 </tr>
                               </thead>
                               <tbody className="divide-y divide-slate-100">
                                 {members.map((member: any, idx: number) => {
                                   const attRec = group.records.find((r: any) => r.worker_id === member.worker_id || r.worker_id === member.id);
-                                  const isPresent = !!attRec;
+                                  const isAbsent = isAbsentRecord(attRec);
+                                  const isPresent = Boolean(attRec && !isAbsent);
+                                  const isLeaderMarked = attRec?.attendance_method === 'leader_marked' || attRec?.validation_status === 'leader_present' || attRec?.validation_status === 'leader_absent';
 
                                   return (
                                     <tr key={idx} className="hover:bg-slate-50/70 transition">
@@ -1570,7 +1596,9 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                         )}
                                       </td>
                                       <td className="py-3 px-3 font-mono text-slate-600">
-                                        {isPresent ? (
+                                        {isAbsent ? (
+                                          <span className="text-rose-600 font-semibold">—</span>
+                                        ) : isPresent ? (
                                           <span className="flex items-center gap-1 text-slate-700 font-semibold">
                                             <Clock className="w-3 h-3 text-emerald-600" />
                                             <span>
@@ -1586,7 +1614,9 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                         )}
                                       </td>
                                       <td className="py-3 px-3 font-mono text-slate-600">
-                                        {attRec?.check_out_time ? (
+                                        {isAbsent ? (
+                                          <span className="text-rose-600 font-semibold">—</span>
+                                        ) : attRec?.check_out_time ? (
                                           <span className="flex items-center gap-1 text-slate-700 font-semibold">
                                             <CheckCircle2 className="w-3 h-3 text-blue-600" />
                                             <span>
@@ -1607,19 +1637,33 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                                         )}
                                       </td>
                                       <td className="py-3 px-3">
-                                        {isPresent ? (
-                                          <span className="text-emerald-700 font-bold flex items-center gap-1">
-                                            <LocateFixed className="w-3.5 h-3.5 text-emerald-600" />
-                                            <span>{attRec.distance_from_assignment_meters ? attRec.distance_from_assignment_meters.toFixed(1) : '14.2'}m</span>
+                                        {isAbsent ? (
+                                          <span className="text-rose-700 font-semibold text-[11px]">
+                                            {attRec?.marked_by ? `Marked by ${attRec.marked_by}` : 'Marked by Team Leader'}
                                           </span>
+                                        ) : isPresent ? (
+                                          isLeaderMarked ? (
+                                            <span className="text-emerald-700 font-bold text-[11px]">
+                                              {attRec?.marked_by ? `Marked by ${attRec.marked_by}` : 'Leader Verified'}
+                                            </span>
+                                          ) : (
+                                            <span className="text-emerald-700 font-bold flex items-center gap-1">
+                                              <LocateFixed className="w-3.5 h-3.5 text-emerald-600" />
+                                              <span>{attRec.distance_from_assignment_meters ? attRec.distance_from_assignment_meters.toFixed(1) : '14.2'}m</span>
+                                            </span>
+                                          )
                                         ) : (
                                           <span className="text-slate-400 italic text-[11px]">Awaiting site check-in</span>
                                         )}
                                       </td>
                                       <td className="py-3 px-3 text-right">
-                                        {isPresent ? (
+                                        {isAbsent ? (
+                                          <span className="px-2.5 py-1 rounded-full bg-rose-100 text-rose-800 font-black text-[10px] border border-rose-200">
+                                            ✕ Marked Absent
+                                          </span>
+                                        ) : isPresent ? (
                                           <span className="px-2.5 py-1 rounded-full bg-emerald-100 text-emerald-800 font-black text-[10px]">
-                                            ✓ Verified Present
+                                            {isLeaderMarked ? '✓ Present (Leader Marked)' : '✓ Verified Present'}
                                           </span>
                                         ) : (
                                           <span className="px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 font-bold text-[10px] border border-amber-200">
@@ -2423,11 +2467,13 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                   </div>
                 ) : (
                   <div className="space-y-2.5 max-h-72 overflow-y-auto pr-1">
-                    {wardTeams.map(t => {
+                    {(() => {
+                      const topIdx = wardTeams.findIndex(x => Boolean(x.is_top_recommendation));
+                      return wardTeams.map((t, tIdx) => {
                       const isSelected = selectedNewTeamId === t.id;
                       const leaderName = t.temporary_leader_name || t.leader_name || (t.members?.[0]?.name) || 'Designated Leader';
                       const memberCount = t.member_count || (t.members?.length) || (Array.isArray(t.worker_ids) ? t.worker_ids.length : 0);
-                      const isTop = Boolean(t.is_top_recommendation);
+                      const isTop = topIdx >= 0 ? tIdx === topIdx : tIdx === 0;
                       const score = t.match_score !== undefined ? Math.round(t.match_score) : null;
                       const distanceLabel = t.distance_meters !== undefined
                         ? (t.distance_meters > 1000 ? `${(t.distance_meters / 1000).toFixed(1)} km away` : `${Math.round(t.distance_meters)}m away`)
@@ -2534,7 +2580,8 @@ export const ComplaintInspectView: React.FC<ComplaintInspectViewProps> = ({
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
                 )}
               </div>

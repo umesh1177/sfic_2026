@@ -1,5 +1,6 @@
 import { Response } from 'express';
 import { DbRepository } from '../data/dbRepository.js';
+import { TeamAttendanceService } from '../data/teamAttendanceService.js';
 import { AuthenticatedRequest } from '../middleware/auth.js';
 import { store } from '../data/store.js';
 import { recordAttendanceForAssignment, recordEvidenceForAssignment } from './wardOfficerController.js';
@@ -157,7 +158,21 @@ export class WorkerController {
 
       const rawAssignments = await DbRepository.getWorkerAssignments(workerId, status);
       const assignments = await Promise.all(
-        rawAssignments.map(a => WorkerController.enrichAssignmentWithWorkSla(a))
+        rawAssignments.map(async a => {
+          const teamMembers = await TeamAttendanceService.getAssignmentTeamMembers(a.id);
+          const todayAtt = await TeamAttendanceService.getTodayWorkerAttendance(workerId, a.id);
+          const enriched = await WorkerController.enrichAssignmentWithWorkSla(a);
+          return {
+            ...enriched,
+            team_members: teamMembers.length > 0 ? teamMembers : enriched.team_members,
+            my_attendance_status:
+              todayAtt.status === 'absent'
+                ? 'absent'
+                : (todayAtt.status === 'checked_in' || todayAtt.status === 'completed_for_day')
+                ? 'present'
+                : enriched.my_attendance_status
+          };
+        })
       );
       res.status(200).json({
         success: true,
@@ -180,7 +195,7 @@ export class WorkerController {
         return;
       }
 
-      const teamMembers = await DbRepository.getAssignmentTeamMembers(id);
+      const teamMembers = await TeamAttendanceService.getAssignmentTeamMembers(id);
       const enriched = await WorkerController.enrichAssignmentWithWorkSla(assignment);
 
       res.status(200).json({
@@ -217,7 +232,7 @@ export class WorkerController {
     try {
       const { workerId } = await WorkerController.getWorkerIdFromRequest(req);
       const assignmentId = req.query.assignment_id as string | undefined;
-      const todayAttendance = await DbRepository.getTodayWorkerAttendance(workerId, assignmentId);
+      const todayAttendance = await TeamAttendanceService.getTodayWorkerAttendance(workerId, assignmentId);
       res.status(200).json({ success: true, data: todayAttendance });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
@@ -335,7 +350,7 @@ export class WorkerController {
   public static async getAttendanceHistory(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { workerId } = await WorkerController.getWorkerIdFromRequest(req);
-      const history = await DbRepository.getWorkerAttendanceHistory(workerId);
+      const history = await TeamAttendanceService.getWorkerAttendanceHistory(workerId);
       res.status(200).json({
         success: true,
         data: history
@@ -576,6 +591,82 @@ export class WorkerController {
           assignment,
           team_members: teamMembers
         }
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  public static async getTeamAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { workerId } = await WorkerController.getWorkerIdFromRequest(req);
+      const { id } = req.params; // assignment_id
+
+      const isLeader = await DbRepository.isWorkerTemporaryLeader(id, workerId);
+      if (!isLeader) {
+        res.status(403).json({
+          success: false,
+          error: 'Access restricted: Team attendance management is only accessible to the temporary Team Leader for this task.'
+        });
+        return;
+      }
+
+      const data = await TeamAttendanceService.getAssignmentTeamAttendanceDetails(id);
+      res.status(200).json({
+        success: true,
+        data
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  public static async markTeamMemberAttendance(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { workerId, workerName } = await WorkerController.getWorkerIdFromRequest(req);
+      const { id } = req.params; // assignment_id
+      const { worker_id, status } = req.body;
+
+      if (!worker_id || (status !== 'present' && status !== 'absent')) {
+        res.status(400).json({
+          success: false,
+          error: 'worker_id and status ("present" or "absent") are required.'
+        });
+        return;
+      }
+
+      const isLeader = await DbRepository.isWorkerTemporaryLeader(id, workerId);
+      if (!isLeader) {
+        res.status(403).json({
+          success: false,
+          error: 'Access restricted: Only the temporary Team Leader for this task can mark squad attendance.'
+        });
+        return;
+      }
+
+      const result = await TeamAttendanceService.markTeamMemberAttendanceByLeader(
+        id,
+        String(worker_id),
+        workerId,
+        workerName,
+        status
+      );
+
+      recordAttendanceForAssignment(id, result.attendance);
+
+      if (status === 'present') {
+        await WorkerController.syncLinkedComplaintStatus(
+          id,
+          'in_progress',
+          workerName,
+          `Team Leader (${workerName}) verified field attendance for squad member.`
+        );
+      }
+
+      res.status(200).json({
+        success: true,
+        message: result.message,
+        data: result
       });
     } catch (err: any) {
       res.status(500).json({ success: false, error: err.message });
