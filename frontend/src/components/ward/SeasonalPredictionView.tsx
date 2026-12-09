@@ -22,7 +22,12 @@ import { useRealtimeRefresh } from '../../services/realtime.js';
 import { SeasonalPrediction } from '../../types/index.js';
 import { getCategoryColor } from './categoryColors.js';
 import { OFFICIAL_NAVSARI_WARDS_GEOJSON } from '../../config/mapConfig.js';
-import { getWardLandmarks, createGeographicLandmarkIcon } from '../../config/wardLandmarks.js';
+import {
+  useLiveWardsGeoJson,
+  isPointOnOrInsidePolygon,
+  getWardLandmarks,
+  createGeographicLandmarkIcon
+} from '../../config/wardLandmarks.js';
 
 export interface SeasonDefinition {
   id: 'winter' | 'summer' | 'monsoon' | 'post_monsoon';
@@ -93,13 +98,6 @@ interface SeasonalPredictionViewProps {
   wardNumber: number;
 }
 
-const WORLD_MASK_RING: [number, number][] = [
-  [85, -180],
-  [85, 180],
-  [-85, 180],
-  [-85, -180]
-];
-
 function toSafeNavsariLatLng(a: number, b: number): [number, number] | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a === 0 || b === 0) return null;
   if (Math.abs(a) > 50 && Math.abs(b) < 50) return [b, a];
@@ -118,46 +116,35 @@ function getPolygonLatLngs(wardFeature: any): [number, number][] {
   return pts;
 }
 
-function isPointInLatLngPolygon(lat: number, lng: number, polygon: [number, number][]): boolean {
-  if (polygon.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const yi = polygon[i][0];
-    const xi = polygon[i][1];
-    const yj = polygon[j][0];
-    const xj = polygon[j][1];
-    const intersect = (yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function projectPointIntoWard(
+function getStrictWardCoords(
   rawLat: any,
   rawLng: any,
+  polygon: [number, number][]
+): [number, number] | null {
+  const parsed = toSafeNavsariLatLng(Number(rawLat), Number(rawLng));
+  if (!parsed) return null;
+  const [lat, lng] = parsed;
+  if (polygon.length >= 3 && !isPointOnOrInsidePolygon(lat, lng, polygon)) {
+    return null;
+  }
+  return [lat, lng];
+}
+
+function placeHistoricalPatternInsideWard(
   polygon: [number, number][],
   center: [number, number],
   fallbackIdx: number
 ): [number, number] {
-  const parsed = toSafeNavsariLatLng(Number(rawLat), Number(rawLng));
-  if (parsed) {
-    const [lat, lng] = parsed;
-    if (lat >= 20.85 && lat <= 21.05 && lng >= 72.85 && lng <= 73.05) {
-      if (polygon.length < 3 || isPointInLatLngPolygon(lat, lng, polygon)) {
-        return [lat, lng];
-      }
-    }
-  }
   const angle = fallbackIdx * 2.39996 + 0.7;
   const step = 0.0012 + (fallbackIdx % 4) * 0.00075;
   const candLat = center[0] + Math.sin(angle) * step;
   const candLng = center[1] + Math.cos(angle) * step;
-  if (polygon.length >= 3 && isPointInLatLngPolygon(candLat, candLng, polygon)) {
+  if (polygon.length < 3 || isPointOnOrInsidePolygon(candLat, candLng, polygon)) {
     return [candLat, candLng];
   }
   return [
-    center[0] + Math.sin(angle) * 0.0006,
-    center[1] + Math.cos(angle) * 0.0006
+    center[0] + Math.sin(angle) * 0.0005,
+    center[1] + Math.cos(angle) * 0.0005
   ];
 }
 
@@ -339,7 +326,7 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
   const [settingSuccess, setSettingSuccess] = useState<string>('');
 
   const [complaints, setComplaints] = useState<any[]>([]);
-  const [wardsGeoJson, setWardsGeoJson] = useState<any>(OFFICIAL_NAVSARI_WARDS_GEOJSON);
+  const { wardsGeoJson } = useLiveWardsGeoJson();
   const [seasonalPredictions, setSeasonalPredictions] = useState<SeasonalPrediction[]>([]);
   const [acknowledgedAlertIds, setAcknowledgedAlertIds] = useState<string[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -376,11 +363,10 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
     setLoading(true);
     try {
       const targetLead = overrideLeadDays || leadDays;
-      const [compRes, settRes, predRes, geoRes] = await Promise.all([
+      const [compRes, settRes, predRes] = await Promise.all([
         api.getWardComplaints({ ward: wardNumber, ward_number: wardNumber, limit: 500 }).catch(() => ({ success: false, data: [] })),
         api.getSeasonalAlertSettings().catch(() => null),
-        api.getAISeasonalPredictions(wardNumber, targetLead).catch(() => null),
-        api.getWardsGeoJson().catch(() => null)
+        api.getAISeasonalPredictions(wardNumber, targetLead).catch(() => null)
       ]);
 
       if (compRes?.success && Array.isArray(compRes.data)) {
@@ -394,9 +380,6 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
       if (predRes?.success && predRes.data?.predictions) {
         setSeasonalPredictions(predRes.data.predictions);
       }
-      if (geoRes?.data?.type === 'FeatureCollection') {
-        setWardsGeoJson(geoRes.data);
-      }
     } catch (err) {
       console.error('Failed to load complaints for seasonal view:', err);
     } finally {
@@ -408,7 +391,7 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
     fetchComplaints();
   }, [wardNumber]);
 
-  useRealtimeRefresh(['complaints', 'analytics'], () => {
+  useRealtimeRefresh(['complaints', 'analytics', 'admin'], () => {
     fetchComplaints();
   });
 
@@ -449,21 +432,16 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
       .map((c, idx) => {
         const cat = c.category_name || 'Civic Cleanliness';
         const loc = c.location || {};
-        const [lat, lng] = projectPointIntoWard(
-          loc.latitude || c.latitude,
-          loc.longitude || c.longitude,
-          assignedWardPolygon,
-          wardCenterCoords,
-          idx
-        );
+        const strictCoords = getStrictWardCoords(loc.latitude || c.latitude, loc.longitude || c.longitude, assignedWardPolygon);
+        if (!strictCoords) return null;
         return {
           id: c.id,
           complaint_number: c.complaint_number || 'NMC-2026-CMP',
           category: cat,
           area: loc.address || c.address || `Ward ${wardNumber} Sector`,
           landmark: loc.landmark || c.landmark || `Near Ward ${wardNumber} Center`,
-          latitude: lat,
-          longitude: lng,
+          latitude: strictCoords[0],
+          longitude: strictCoords[1],
           status: c.status || 'in_progress',
           is_urgent: Boolean(c.is_urgent || c.priority === 'urgent'),
           occurrences_prev_season: Math.max(2, (idx % 3) + 2),
@@ -476,7 +454,8 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
             year: 'numeric'
           })
         };
-      });
+      })
+      .filter((item): item is NonNullable<typeof item> => item !== null);
 
     // Previous-year same-season, same-month historical occurrences bounded strictly inside this ward
     const historicalByMonth: Record<
@@ -541,7 +520,7 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
 
     const historicalTemplates = historicalByMonth[targetIdx] || historicalByMonth[11];
     const historicalRows = historicalTemplates.map((tmpl, idx) => {
-      const [lat, lng] = projectPointIntoWard(null, null, assignedWardPolygon, wardCenterCoords, idx + realMatching.length + 1);
+      const [lat, lng] = placeHistoricalPatternInsideWard(assignedWardPolygon, wardCenterCoords, idx + realMatching.length + 1);
       return {
         id: `hist-w${wardNumber}-m${targetIdx + 1}-${idx + 1}`,
         complaint_number: `HIST-${selectedMonthObj.name.slice(0, 3).toUpperCase()}-W${wardNumber}-${idx + 1}`,
@@ -950,33 +929,22 @@ export const SeasonalPredictionView: React.FC<SeasonalPredictionViewProps> = ({ 
                   url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
                 />
 
-                {/* Ward-Only Crisp Cutout (Zero outer blur) + Internal Areas, Roads & Circles */}
+                {/* Highlighted Ward Boundary (Full Clear Map Surrounding) + Internal Areas, Roads & Circles */}
                 {assignedWardPolygon.length >= 3 && (
-                  <>
-                    <Polygon
-                      positions={[WORLD_MASK_RING, assignedWardPolygon]}
-                      interactive={false}
-                      pathOptions={{
-                        color: 'transparent',
-                        weight: 0,
-                        fillColor: '#f8fafc',
-                        fillOpacity: 1
-                      }}
-                    />
-                    <Polygon
-                      positions={assignedWardPolygon}
-                      interactive={false}
-                      pathOptions={{
-                        color: selectedSeason.accentColor,
-                        weight: 3.5,
-                        fillColor: selectedSeason.accentColor,
-                        fillOpacity: 0.04
-                      }}
-                    />
-                  </>
+                  <Polygon
+                    positions={assignedWardPolygon}
+                    interactive={false}
+                    pathOptions={{
+                      color: selectedSeason.accentColor,
+                      weight: 3,
+                      fillColor: selectedSeason.accentColor,
+                      fillOpacity: 0.09,
+                      dashArray: '6 4'
+                    }}
+                  />
                 )}
 
-                {getWardLandmarks(wardNumber).map((lm, lmIdx) => (
+                {getWardLandmarks(wardNumber, assignedWardPolygon).map((lm, lmIdx) => (
                   <Marker
                     key={`seasonal-lm-${wardNumber}-${lmIdx}`}
                     position={[lm.lat, lm.lng]}

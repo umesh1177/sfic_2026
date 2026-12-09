@@ -22,7 +22,12 @@ import {
 import { ChronicHotspotSuggestion } from '../../types/index.js';
 import { getCategoryColor } from './categoryColors.js';
 import { OFFICIAL_NAVSARI_WARDS_GEOJSON } from '../../config/mapConfig.js';
-import { getWardLandmarks, createGeographicLandmarkIcon } from '../../config/wardLandmarks.js';
+import {
+  useLiveWardsGeoJson,
+  isPointOnOrInsidePolygon,
+  getWardLandmarks,
+  createGeographicLandmarkIcon
+} from '../../config/wardLandmarks.js';
 
 interface ChronicHotspotsMapViewProps {
   wardNumber: number;
@@ -39,13 +44,6 @@ interface ChronicHotspotsMapViewProps {
   ) => void;
   actionLoadingId?: string;
 }
-
-const WORLD_MASK_RING: [number, number][] = [
-  [85, -180],
-  [85, 180],
-  [-85, 180],
-  [-85, -180]
-];
 
 function toSafeNavsariLatLng(a: number, b: number): [number, number] | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a === 0 || b === 0) return null;
@@ -65,44 +63,18 @@ function getPolygonLatLngs(wardFeature: any): [number, number][] {
   return pts;
 }
 
-function isPointInLatLngPolygon(lat: number, lng: number, polygon: [number, number][]): boolean {
-  if (polygon.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const yi = polygon[i][0];
-    const xi = polygon[i][1];
-    const yj = polygon[j][0];
-    const xj = polygon[j][1];
-    const intersect = (yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function projectPointIntoWard(
+function getStrictHotspotCoords(
   rawLat: any,
   rawLng: any,
-  polygon: [number, number][],
-  center: [number, number],
-  fallbackIdx: number
-): [number, number] {
+  polygon: [number, number][]
+): [number, number] | null {
   const parsed = toSafeNavsariLatLng(Number(rawLat), Number(rawLng));
-  if (parsed) {
-    const [lat, lng] = parsed;
-    if (lat >= 20.85 && lat <= 21.05 && lng >= 72.85 && lng <= 73.05) {
-      if (polygon.length < 3 || isPointInLatLngPolygon(lat, lng, polygon)) {
-        return [lat, lng];
-      }
-    }
+  if (!parsed) return null;
+  const [lat, lng] = parsed;
+  if (polygon.length >= 3 && !isPointOnOrInsidePolygon(lat, lng, polygon)) {
+    return null;
   }
-  const angle = fallbackIdx * 2.39996 + 0.7;
-  const step = 0.0012 + (fallbackIdx % 4) * 0.00075;
-  const candLat = center[0] + Math.sin(angle) * step;
-  const candLng = center[1] + Math.cos(angle) * step;
-  if (polygon.length >= 3 && isPointInLatLngPolygon(candLat, candLng, polygon)) {
-    return [candLat, candLng];
-  }
-  return [center[0] + Math.sin(angle) * 0.0006, center[1] + Math.cos(angle) * 0.0006];
+  return [lat, lng];
 }
 
 function getSeverityVisual(severity: ChronicHotspotSuggestion['severity']) {
@@ -292,11 +264,15 @@ export const ChronicHotspotsMapView: React.FC<ChronicHotspotsMapViewProps> = ({
     }));
   };
 
-  // Resolve assigned ward GeoJSON boundary identical to Ward Map
+  // Resolve live assigned ward GeoJSON boundary identical to Ward Map
+  const { wardsGeoJson } = useLiveWardsGeoJson();
   const wardFeature = useMemo(() => {
-    const features = OFFICIAL_NAVSARI_WARDS_GEOJSON.features || [];
-    return features.find((f: any) => Number(f?.properties?.ward_number) === Number(wardNumber)) || features[0];
-  }, [wardNumber]);
+    const features = wardsGeoJson?.features || OFFICIAL_NAVSARI_WARDS_GEOJSON.features || [];
+    const found = features.find((f: any) => Number(f?.properties?.ward_number) === Number(wardNumber));
+    if (found && getPolygonLatLngs(found).length >= 3) return found;
+    const fbFeatures = OFFICIAL_NAVSARI_WARDS_GEOJSON.features || [];
+    return fbFeatures.find((f: any) => Number(f?.properties?.ward_number) === Number(wardNumber)) || fbFeatures[0];
+  }, [wardsGeoJson, wardNumber]);
 
   const wardPolygon = useMemo(() => getPolygonLatLngs(wardFeature), [wardFeature]);
   const wardName = wardFeature?.properties?.ward_name || `Ward ${wardNumber}`;
@@ -310,17 +286,20 @@ export const ChronicHotspotsMapView: React.FC<ChronicHotspotsMapViewProps> = ({
     return [20.9250 + wardNumber * 0.002, 72.9220 + wardNumber * 0.002];
   }, [wardPolygon, wardNumber]);
 
-  // Project hotspot coordinates strictly inside assigned ward polygon
+  // Filter hotspots STRICTLY to coordinates inside or on the assigned ward boundary
   const mappedHotspots = useMemo(() => {
-    return hotspots.map((spot, idx) => {
-      const [lat, lng] = projectPointIntoWard(spot.latitude, spot.longitude, wardPolygon, wardCenter, idx);
-      return {
-        ...spot,
-        latitude: lat,
-        longitude: lng
-      };
-    });
-  }, [hotspots, wardPolygon, wardCenter]);
+    return hotspots
+      .map(spot => {
+        const strictCoords = getStrictHotspotCoords(spot.latitude, spot.longitude, wardPolygon);
+        if (!strictCoords) return null;
+        return {
+          ...spot,
+          latitude: strictCoords[0],
+          longitude: strictCoords[1]
+        };
+      })
+      .filter((spot): spot is ChronicHotspotSuggestion => spot !== null);
+  }, [hotspots, wardPolygon]);
 
   const categoryCounts = useMemo(() => {
     const counts: Record<string, number> = {};
@@ -533,35 +512,23 @@ export const ChronicHotspotsMapView: React.FC<ChronicHotspotsMapViewProps> = ({
               url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
             />
 
-            {/* Crisp Ward-Only Cutout (Zero blurry outer map) + Areas, Roads & Circles */}
+            {/* Highlighted Ward Boundary (Full Clear Map Surrounding) + Areas, Roads & Circles */}
             {wardPolygon.length >= 3 && (
-              <>
-                <Polygon
-                  key={`chronic-mask-${wardNumber}-${wardPolygon.length}`}
-                  positions={[WORLD_MASK_RING, wardPolygon]}
-                  interactive={false}
-                  pathOptions={{
-                    color: 'transparent',
-                    weight: 0,
-                    fillColor: '#f8fafc',
-                    fillOpacity: 1
-                  }}
-                />
-                <Polygon
-                  key={`chronic-border-${wardNumber}-${wardPolygon.length}`}
-                  positions={wardPolygon}
-                  interactive={false}
-                  pathOptions={{
-                    color: '#095c54',
-                    weight: 3.5,
-                    fillColor: '#10b981',
-                    fillOpacity: 0.04
-                  }}
-                />
-              </>
+              <Polygon
+                key={`chronic-border-${wardNumber}-${wardPolygon.length}`}
+                positions={wardPolygon}
+                interactive={false}
+                pathOptions={{
+                  color: '#095c54',
+                  weight: 3,
+                  fillColor: '#0d9488',
+                  fillOpacity: 0.09,
+                  dashArray: '6 4'
+                }}
+              />
             )}
 
-            {getWardLandmarks(wardNumber).map((lm, lmIdx) => (
+            {getWardLandmarks(wardNumber, wardPolygon).map((lm, lmIdx) => (
               <Marker
                 key={`chronic-lm-${wardNumber}-${lmIdx}`}
                 position={[lm.lat, lm.lng]}

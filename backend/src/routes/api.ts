@@ -102,6 +102,8 @@ apiRouter.get('/rewards/leaderboard', CommunityController.getLeaderboard);
 // Community Recognition Posts (LinkedIn-Style Wall)
 apiRouter.get('/community/recognition-posts', softAuthenticate, CommunityController.getRecognitionPosts);
 apiRouter.post('/community/recognition-posts', authenticate, CommunityController.createRecognitionPost);
+apiRouter.put('/community/recognition-posts/:id', softAuthenticate, CommunityController.updateRecognitionPost);
+apiRouter.delete('/community/recognition-posts/:id', softAuthenticate, CommunityController.deleteRecognitionPost);
 apiRouter.post('/community/recognition-posts/:id/like', authenticate, CommunityController.togglePostLike);
 apiRouter.post('/community/recognition-posts/:id/comments', authenticate, CommunityController.addPostComment);
 
@@ -227,6 +229,8 @@ apiRouter.post('/ward/complaints/:id/publish-community', softAuthenticate, WardO
 apiRouter.post('/ward/complaints/:id/geofence-override', softAuthenticate, WardOfficerController.toggleGeofenceOverride);
 apiRouter.get('/ward/complaints/:id/suggested-teams', softAuthenticate, WardOfficerController.getSuggestedTeamsForComplaint);
 apiRouter.get('/ward/citizen-feedback', softAuthenticate, WardOfficerController.getCitizenFeedbackList);
+apiRouter.put('/ward/citizen-feedback/:id', softAuthenticate, WardOfficerController.updateCitizenFeedback);
+apiRouter.delete('/ward/citizen-feedback/:id', softAuthenticate, WardOfficerController.deleteCitizenFeedback);
 apiRouter.get('/ward/hotspots', softAuthenticate, WardOfficerController.getHotspots);
 apiRouter.get('/ward/assignments', softAuthenticate, WardOfficerController.getAssignments);
 apiRouter.post('/ward/assignments', softAuthenticate, WardOfficerController.createAssignment);

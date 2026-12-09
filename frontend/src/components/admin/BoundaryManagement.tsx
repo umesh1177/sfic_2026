@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import {
   MapPin,
   Compass,
@@ -11,11 +11,11 @@ import {
   Layers,
   Building2,
   Info,
-  Maximize2,
   Eye,
   History,
   Navigation,
-  X
+  X,
+  Plus
 } from 'lucide-react';
 import {
   MapContainer,
@@ -32,6 +32,7 @@ import 'leaflet/dist/leaflet.css';
 import { api } from '../../services/api.js';
 import { Language } from '../../i18n/translations.js';
 import { TablePagination } from '../common/TablePagination.js';
+import { refreshLiveWardsGeoJson } from '../../config/wardLandmarks.js';
 
 // Default Navsari outer boundary coordinates [lng, lat]
 const DEFAULT_NAVSARI_BOUNDARY: [number, number][] = [
@@ -180,6 +181,25 @@ const inspectPinIcon = new L.DivIcon({
   iconAnchor: [8, 8]
 });
 
+const midpointHandleIcon = new L.DivIcon({
+  className: 'custom-midpoint-pin',
+  html: `<div style="background-color: #ffffff; color: #095c54; width: 14px; height: 14px; border: 2px solid #095c54; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 11px; font-weight: 900; line-height: 1; box-shadow: 0 2px 5px rgba(9,92,84,0.3); cursor: grab;">+</div>`,
+  iconSize: [14, 14],
+  iconAnchor: [7, 7]
+});
+
+function stripClosingVertex(coords: [number, number][]): [number, number][] {
+  if (!Array.isArray(coords) || coords.length === 0) return [];
+  if (coords.length > 3) {
+    const first = coords[0];
+    const last = coords[coords.length - 1];
+    if (first[0] === last[0] && first[1] === last[1]) {
+      return coords.slice(0, -1);
+    }
+  }
+  return coords;
+}
+
 function MapController({ center, zoom }: { center: [number, number]; zoom: number }) {
   const map = useMap();
   useEffect(() => {
@@ -249,14 +269,25 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Drawing & Live Point Inspection State
-  const [isDrawing, setIsDrawing] = useState<boolean>(false);
+  // Drawing & Live Drag Editing State
+  const [isDrawing, setIsDrawing] = useState<boolean>(false); // click-to-redraw from scratch mode
+  const [isBoundaryDirty, setIsBoundaryDirty] = useState<boolean>(false);
   const [drawnPoints, setDrawnPoints] = useState<[number, number][]>([]);
   const [pointLocations, setPointLocations] = useState<Record<number, string>>({});
   const [selectedPointIdx, setSelectedPointIdx] = useState<number | null>(null);
   const [inspectedPoint, setInspectedPoint] = useState<{ lat: number; lng: number; locationName: string } | null>(null);
   const [hoverCoords, setHoverCoords] = useState<{ lat: number; lng: number } | null>(null);
   const [resolvingLocation, setResolvingLocation] = useState<boolean>(false);
+  const [draggingPoint, setDraggingPoint] = useState<{
+    index: number;
+    lat: number;
+    lng: number;
+    locationName: string;
+    isMidpoint?: boolean;
+  } | null>(null);
+  const [dragPreviewPolygon, setDragPreviewPolygon] = useState<[number, number][] | null>(null);
+  const lastDragGeocodeAtRef = useRef<number>(0);
+  const dragGeocodeSeqRef = useRef<number>(0);
 
   // Previous Boundaries History & Map Preview Modal
   const [boundaryHistory, setBoundaryHistory] = useState<BoundaryHistoryEntry[]>([]);
@@ -333,23 +364,33 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
     return wards.find(w => w.ward_number === selectedWardNumber) || wards[0];
   }, [wards, selectedWardNumber]);
 
+  const seedLocationsForPoints = useCallback((pts: [number, number][]) => {
+    const locs: Record<number, string> = {};
+    pts.forEach((pt, i) => {
+      locs[i] = getNearestNavsariArea(pt[1], pt[0]);
+    });
+    setPointLocations(locs);
+  }, []);
+
   useEffect(() => {
+    if (isDrawing || isBoundaryDirty) return;
     if (mode === 'ward' && currentWard?.boundary_coordinates?.length > 0) {
       const [avgLat, avgLng] = getPolygonCenter(currentWard.boundary_coordinates);
       setMapCenter([avgLat, avgLng]);
       setMapZoom(15);
-      if (!isDrawing) {
-        setDrawnPoints(currentWard.boundary_coordinates);
-      }
+      const editable = stripClosingVertex(currentWard.boundary_coordinates);
+      setDrawnPoints(editable);
+      seedLocationsForPoints(editable);
     } else if (mode === 'city') {
-      const [avgLat, avgLng] = getPolygonCenter(cityBoundary.length > 0 ? cityBoundary : DEFAULT_NAVSARI_BOUNDARY);
+      const source = cityBoundary.length > 0 ? cityBoundary : DEFAULT_NAVSARI_BOUNDARY;
+      const [avgLat, avgLng] = getPolygonCenter(source);
       setMapCenter([avgLat, avgLng]);
       setMapZoom(13);
-      if (!isDrawing) {
-        setDrawnPoints(cityBoundary);
-      }
+      const editable = stripClosingVertex(source);
+      setDrawnPoints(editable);
+      seedLocationsForPoints(editable);
     }
-  }, [mode, currentWard, cityBoundary, isDrawing]);
+  }, [mode, currentWard, cityBoundary, isDrawing, isBoundaryDirty, seedLocationsForPoints]);
 
   const resolveAndStorePointLocation = async (index: number, lng: number, lat: number) => {
     setPointLocations(prev => ({ ...prev, [index]: getNearestNavsariArea(lat, lng) }));
@@ -359,9 +400,38 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
     setResolvingLocation(false);
   };
 
+  const triggerLiveDragAddressLookup = (lat: number, lng: number, label: string, index: number, isMidpoint?: boolean) => {
+    const quickName = getNearestNavsariArea(lat, lng);
+    setDraggingPoint({ index, lat, lng, locationName: quickName, isMidpoint });
+
+    const now = Date.now();
+    if (now - lastDragGeocodeAtRef.current < 450) return;
+    lastDragGeocodeAtRef.current = now;
+    const seq = ++dragGeocodeSeqRef.current;
+    setResolvingLocation(true);
+    reverseGeocodePoint(lat, lng)
+      .then(resolved => {
+        if (seq !== dragGeocodeSeqRef.current) return;
+        setDraggingPoint(prev =>
+          prev && prev.index === index && Boolean(prev.isMidpoint) === Boolean(isMidpoint)
+            ? { ...prev, locationName: resolved }
+            : prev
+        );
+        if (!isMidpoint) {
+          setPointLocations(prev => ({ ...prev, [index]: resolved }));
+        }
+      })
+      .finally(() => {
+        if (seq === dragGeocodeSeqRef.current) {
+          setResolvingLocation(false);
+        }
+      });
+  };
+
   const handleAddPoint = (point: [number, number]) => {
     const nextIdx = drawnPoints.length;
     setDrawnPoints(prev => [...prev, point]);
+    setIsBoundaryDirty(true);
     setSelectedPointIdx(nextIdx);
     setInspectedPoint(null);
     resolveAndStorePointLocation(nextIdx, point[0], point[1]);
@@ -376,48 +446,88 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
     setResolvingLocation(false);
   };
 
-  const handleVertexDrag = (index: number, newLatLng: L.LatLng) => {
+  const handleVertexDragMove = (index: number, newLatLng: L.LatLng) => {
     setDrawnPoints(prev => {
       const next = [...prev];
       next[index] = [newLatLng.lng, newLatLng.lat];
       return next;
     });
     setSelectedPointIdx(index);
+    setIsBoundaryDirty(true);
+    triggerLiveDragAddressLookup(newLatLng.lat, newLatLng.lng, `Point #${index + 1}`, index, false);
+  };
+
+  const handleVertexDragEnd = (index: number, newLatLng: L.LatLng) => {
+    dragGeocodeSeqRef.current += 1;
+    setDraggingPoint(null);
+    setDrawnPoints(prev => {
+      const next = [...prev];
+      next[index] = [newLatLng.lng, newLatLng.lat];
+      return next;
+    });
+    setIsBoundaryDirty(true);
+    setSelectedPointIdx(index);
     resolveAndStorePointLocation(index, newLatLng.lng, newLatLng.lat);
+  };
+
+  const handleMidpointDragMove = (afterIdx: number, newLatLng: L.LatLng) => {
+    const preview = [...drawnPoints];
+    preview.splice(afterIdx + 1, 0, [newLatLng.lng, newLatLng.lat]);
+    setDragPreviewPolygon(preview);
+    triggerLiveDragAddressLookup(newLatLng.lat, newLatLng.lng, `New Corner #${afterIdx + 2}`, afterIdx, true);
+  };
+
+  const handleInsertMidpoint = (afterIdx: number, lat: number, lng: number) => {
+    dragGeocodeSeqRef.current += 1;
+    setDraggingPoint(null);
+    setDragPreviewPolygon(null);
+    const insertIdx = afterIdx + 1;
+    setDrawnPoints(prev => {
+      const next = [...prev];
+      next.splice(insertIdx, 0, [lng, lat]);
+      return next;
+    });
+    setIsBoundaryDirty(true);
+    setSelectedPointIdx(insertIdx);
+    resolveAndStorePointLocation(insertIdx, lng, lat);
+  };
+
+  const handleRemoveVertex = (index: number) => {
+    if (drawnPoints.length <= 3) {
+      setError('A boundary polygon requires at least 3 vertices.');
+      return;
+    }
+    const nextPts = drawnPoints.filter((_, i) => i !== index);
+    setDrawnPoints(nextPts);
+    seedLocationsForPoints(nextPts);
+    setIsBoundaryDirty(true);
+    setSelectedPointIdx(prev => (prev === null ? null : Math.min(prev, nextPts.length - 1)));
   };
 
   const handleStartRedraw = () => {
     setIsDrawing(true);
+    setIsBoundaryDirty(true);
     setDrawnPoints([]);
     setPointLocations({});
     setSelectedPointIdx(null);
     setInspectedPoint(null);
-    setStatusMessage('Drawing Mode Active: Click on the map to place boundary points. Latitude, Longitude & Location Name will highlight above and on the map.');
+    setDraggingPoint(null);
+    setDragPreviewPolygon(null);
+    setStatusMessage('Redraw Mode: Click points on the map to trace a fresh perimeter, or click Cancel / Reset to drag the current boundary.');
   };
 
   const handleEditExistingVertices = () => {
-    setIsDrawing(true);
+    setIsDrawing(false);
     setInspectedPoint(null);
     const existing = mode === 'city' ? cityBoundary : (currentWard?.boundary_coordinates || []);
-    // Strip closing duplicate vertex while editing so dragging is intuitive
-    const editable =
-      existing.length > 1 &&
-      existing[0][0] === existing[existing.length - 1][0] &&
-      existing[0][1] === existing[existing.length - 1][1]
-        ? existing.slice(0, -1)
-        : existing;
+    const editable = stripClosingVertex(existing);
     setDrawnPoints(editable);
-    const initialLocs: Record<number, string> = {};
-    editable.forEach((pt: [number, number], i: number) => {
-      initialLocs[i] = getNearestNavsariArea(pt[1], pt[0]);
-    });
-    setPointLocations(initialLocs);
-    setSelectedPointIdx(editable.length > 0 ? editable.length - 1 : null);
+    seedLocationsForPoints(editable);
+    setSelectedPointIdx(editable.length > 0 ? 0 : null);
     if (editable.length > 0) {
-      const lastPt = editable[editable.length - 1];
-      resolveAndStorePointLocation(editable.length - 1, lastPt[0], lastPt[1]);
+      resolveAndStorePointLocation(0, editable[0][0], editable[0][1]);
     }
-    setStatusMessage('Edit Mode Active: Drag any vertex marker or click on the map to add new boundary points.');
+    setStatusMessage('Drag any boundary corner or "+" midpoint directly on the map. Live coordinates and area name update while dragging.');
   };
 
   const handleUndoPoint = () => {
@@ -426,23 +536,27 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
       setSelectedPointIdx(next.length > 0 ? next.length - 1 : null);
       return next;
     });
+    setIsBoundaryDirty(true);
   };
 
   const handleClear = () => {
     setDrawnPoints([]);
     setPointLocations({});
     setSelectedPointIdx(null);
+    setIsBoundaryDirty(true);
   };
 
   const handleResetDefault = () => {
-    if (mode === 'city') {
-      setDrawnPoints(DEFAULT_NAVSARI_BOUNDARY);
-    } else if (currentWard) {
-      setDrawnPoints(currentWard.boundary_coordinates || []);
-    }
+    const active = mode === 'city' ? cityBoundary : (currentWard?.boundary_coordinates || []);
+    const editable = stripClosingVertex(active.length > 0 ? active : DEFAULT_NAVSARI_BOUNDARY);
+    setDrawnPoints(editable);
+    seedLocationsForPoints(editable);
     setIsDrawing(false);
+    setIsBoundaryDirty(false);
+    setDraggingPoint(null);
+    setDragPreviewPolygon(null);
     setSelectedPointIdx(null);
-    setStatusMessage('Cancelled drawing and reverted to active boundary.');
+    setStatusMessage('Reverted boundary changes back to saved perimeter.');
   };
 
   const handleSaveBoundary = async () => {
@@ -481,17 +595,32 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
         if (res.success) {
           setCityBoundary(finalPoints);
           setIsDrawing(false);
-          setStatusMessage('Navsari City Geofence Boundary saved & recorded in Previous Locations history!');
-          await fetchHistory('city');
+          setIsBoundaryDirty(false);
+          setDraggingPoint(null);
+          setStatusMessage('Navsari City Geofence Boundary saved & propagated live across all maps!');
+          await Promise.all([fetchHistory('city'), refreshLiveWardsGeoJson()]);
           setTimeout(() => setStatusMessage(null), 5000);
         }
       } else {
         if (!currentWard) return;
         const res = await api.updateWardBoundary(currentWard.id, finalPoints, locationSummary);
         if (res.success) {
+          setWards(prev =>
+            prev.map(w =>
+              w.id === currentWard.id || Number(w.ward_number) === Number(currentWard.ward_number)
+                ? { ...w, boundary_coordinates: finalPoints }
+                : w
+            )
+          );
           setIsDrawing(false);
-          setStatusMessage(`Ward ${currentWard.ward_number} (${currentWard.ward_name}) boundary saved & added to Previous Locations history!`);
-          await Promise.all([fetchBoundaryData(), fetchHistory('ward', currentWard.ward_number)]);
+          setIsBoundaryDirty(false);
+          setDraggingPoint(null);
+          setStatusMessage(`Ward ${currentWard.ward_number} (${currentWard.ward_name}) boundary saved & updated everywhere!`);
+          await Promise.all([
+            fetchBoundaryData(),
+            fetchHistory('ward', currentWard.ward_number),
+            refreshLiveWardsGeoJson()
+          ]);
           setTimeout(() => setStatusMessage(null), 5000);
         }
       }
@@ -509,16 +638,19 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
       const res = await api.restoreBoundaryHistory(entry.id);
       if (res.success) {
         setIsDrawing(false);
+        setIsBoundaryDirty(false);
+        setDraggingPoint(null);
         setPreviewHistoryEntry(null);
         setStatusMessage(
           res.message ||
             (entry.boundary_type === 'city'
-              ? 'Previous Navsari City boundary restored successfully!'
-              : `Previous Ward ${entry.ward_number} boundary restored successfully!`)
+              ? 'Previous Navsari City boundary restored & updated across maps!'
+              : `Previous Ward ${entry.ward_number} boundary restored & updated everywhere!`)
         );
         await Promise.all([
           fetchBoundaryData(),
-          fetchHistory(mode, mode === 'ward' ? selectedWardNumber : undefined)
+          fetchHistory(mode, mode === 'ward' ? selectedWardNumber : undefined),
+          refreshLiveWardsGeoJson()
         ]);
         setTimeout(() => setStatusMessage(null), 5000);
       }
@@ -530,20 +662,33 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
   };
 
   const currentPolygonLatLngs = useMemo(() => {
-    const pts = isDrawing ? drawnPoints : (mode === 'city' ? cityBoundary : (currentWard?.boundary_coordinates || []));
+    const pts = dragPreviewPolygon || drawnPoints;
     return pts.map((p: number[] | [number, number]) => [p[1], p[0]] as [number, number]);
-  }, [isDrawing, drawnPoints, mode, cityBoundary, currentWard]);
+  }, [dragPreviewPolygon, drawnPoints]);
 
-  // Active point info for the Above-Map Coordinate & Location Name Bar
+  // Active point info for the Above-Map Coordinate & Location Name Bar (Prioritizes LIVE Dragging Point!)
   const activePointDisplay = useMemo(() => {
-    if (isDrawing && selectedPointIdx !== null && drawnPoints[selectedPointIdx]) {
+    if (draggingPoint) {
+      return {
+        badge: draggingPoint.isMidpoint
+          ? 'Dragging New Corner'
+          : `Dragging Point #${draggingPoint.index + 1}`,
+        lat: draggingPoint.lat,
+        lng: draggingPoint.lng,
+        locationName: draggingPoint.locationName,
+        isLivePlaced: true,
+        isDraggingNow: true
+      };
+    }
+    if (selectedPointIdx !== null && drawnPoints[selectedPointIdx]) {
       const pt = drawnPoints[selectedPointIdx];
       return {
-        badge: `Point #${selectedPointIdx + 1}`,
+        badge: `Selected Point #${selectedPointIdx + 1}`,
         lat: pt[1],
         lng: pt[0],
         locationName: pointLocations[selectedPointIdx] || getNearestNavsariArea(pt[1], pt[0]),
-        isLivePlaced: true
+        isLivePlaced: true,
+        isDraggingNow: false
       };
     }
     if (inspectedPoint) {
@@ -552,7 +697,8 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
         lat: inspectedPoint.lat,
         lng: inspectedPoint.lng,
         locationName: inspectedPoint.locationName,
-        isLivePlaced: true
+        isLivePlaced: true,
+        isDraggingNow: false
       };
     }
     if (hoverCoords) {
@@ -561,11 +707,12 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
         lat: hoverCoords.lat,
         lng: hoverCoords.lng,
         locationName: getNearestNavsariArea(hoverCoords.lat, hoverCoords.lng),
-        isLivePlaced: false
+        isLivePlaced: false,
+        isDraggingNow: false
       };
     }
     return null;
-  }, [isDrawing, selectedPointIdx, drawnPoints, pointLocations, inspectedPoint, hoverCoords]);
+  }, [draggingPoint, selectedPointIdx, drawnPoints, pointLocations, inspectedPoint, hoverCoords, isDrawing]);
 
   return (
     <div className="space-y-6">
@@ -583,6 +730,9 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
             onClick={() => {
               setMode('city');
               setIsDrawing(false);
+              setIsBoundaryDirty(false);
+              setDraggingPoint(null);
+              setDragPreviewPolygon(null);
               setInspectedPoint(null);
             }}
             className={`px-2.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 min-w-0 ${
@@ -600,6 +750,9 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
             onClick={() => {
               setMode('ward');
               setIsDrawing(false);
+              setIsBoundaryDirty(false);
+              setDraggingPoint(null);
+              setDragPreviewPolygon(null);
               setInspectedPoint(null);
             }}
             className={`px-2.5 sm:px-4 py-2 rounded-xl text-[11px] sm:text-xs font-black transition flex items-center justify-center gap-1.5 min-w-0 ${
@@ -647,6 +800,9 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                   onChange={e => {
                     setSelectedWardNumber(Number(e.target.value));
                     setIsDrawing(false);
+                    setIsBoundaryDirty(false);
+                    setDraggingPoint(null);
+                    setDragPreviewPolygon(null);
                     setInspectedPoint(null);
                   }}
                   className="w-full px-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold focus:outline-none focus:border-[#095c54]"
@@ -676,105 +832,132 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
               </div>
               <p className="text-[11px] text-slate-500 leading-relaxed">
                 {mode === 'city'
-                  ? 'Click any point on the map to verify its latitude, longitude & street name before saving the Navsari boundary.'
-                  : 'Place boundary vertices around the ward perimeter. Each point highlights its exact street/area name on the map.'}
+                  ? 'Drag any corner vertex or "+" midpoint handle on the Navsari border directly to reshape the geofence. Live coordinates & street names update while you drag.'
+                  : 'Drag any corner vertex or "+" midpoint handle of this ward directly on the map. Saved changes reflect immediately across all ward maps.'}
               </p>
             </div>
 
-            {/* Drawing Actions */}
+            {/* Drag & Boundary Actions */}
             <div className="pt-2 border-t border-slate-100 space-y-2">
-              <div className="text-xs font-bold text-slate-700">Drawing Actions</div>
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold text-slate-700">
+                  {isDrawing ? 'Click-Draw Points' : 'Draggable Boundary Vertices'}
+                </span>
+                <span className="px-2 py-0.5 rounded-full bg-teal-50 text-[#095c54] text-[10px] font-black">
+                  {drawnPoints.length} pts
+                </span>
+              </div>
 
-              {!isDrawing ? (
-                <div className="grid grid-cols-1 gap-2">
+              <div className={`p-2.5 rounded-xl border text-[11px] font-bold ${
+                draggingPoint
+                  ? 'bg-amber-50 border-amber-300 text-amber-900'
+                  : isDrawing
+                  ? 'bg-sky-50 border-sky-200 text-sky-900'
+                  : 'bg-[#f0faf8] border-[#cde6df] text-[#095c54]'
+              }`}>
+                {draggingPoint
+                  ? `Dragging ${draggingPoint.isMidpoint ? 'New Edge Point' : `Point #${draggingPoint.index + 1}`}: ${draggingPoint.lat.toFixed(5)}, ${draggingPoint.lng.toFixed(5)}`
+                  : isDrawing
+                  ? `Click map to place points (${drawnPoints.length} placed).`
+                  : 'Drag any pin or "+" edge handle on the map to adjust this boundary.'}
+              </div>
+
+              {/* Vertices quick selector + remove */}
+              {drawnPoints.length > 0 && (
+                <div className="max-h-36 overflow-y-auto space-y-1 pr-0.5">
+                  {drawnPoints.map((pt, idx) => (
+                    <div
+                      key={idx}
+                      className={`w-full px-2.5 py-1.5 rounded-xl border text-[10px] transition flex items-center justify-between gap-1.5 ${
+                        selectedPointIdx === idx
+                          ? 'bg-[#e6f4f1] border-[#095c54] text-[#0f2925] font-black'
+                          : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 font-semibold'
+                      }`}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedPointIdx(idx);
+                          setMapCenter([pt[1], pt[0]]);
+                          resolveAndStorePointLocation(idx, pt[0], pt[1]);
+                        }}
+                        className="flex-1 min-w-0 text-left"
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <span>Point #{idx + 1}</span>
+                          <span className="font-mono text-[9px] text-slate-500">
+                            {pt[1].toFixed(4)}, {pt[0].toFixed(4)}
+                          </span>
+                        </div>
+                        <div className="truncate text-[10px] text-[#095c54]">
+                          {pointLocations[idx] || getNearestNavsariArea(pt[1], pt[0])}
+                        </div>
+                      </button>
+                      {drawnPoints.length > 3 && (
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveVertex(idx)}
+                          title="Remove vertex"
+                          className="p-1 rounded-lg hover:bg-red-100 text-slate-400 hover:text-red-600 shrink-0"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <button
+                onClick={handleSaveBoundary}
+                disabled={saving || drawnPoints.length < 3}
+                className={`w-full py-2.5 px-3 rounded-xl font-black text-xs transition flex items-center justify-center gap-1.5 shadow-sm ${
+                  isBoundaryDirty
+                    ? 'bg-emerald-600 hover:bg-emerald-700 text-white ring-2 ring-emerald-200'
+                    : 'bg-[#095c54] hover:bg-[#074741] text-white'
+                } disabled:opacity-40`}
+              >
+                {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                <span>Save {mode === 'city' ? 'City Geofence' : 'Ward Boundary'}</span>
+              </button>
+
+              <div className="grid grid-cols-2 gap-2">
+                {isDrawing ? (
+                  <button
+                    onClick={handleUndoPoint}
+                    disabled={drawnPoints.length === 0}
+                    className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    <span>Undo Point</span>
+                  </button>
+                ) : (
                   <button
                     onClick={handleStartRedraw}
-                    className="w-full py-2.5 px-3 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white font-black text-xs transition flex items-center justify-center gap-1.5 shadow-2xs"
+                    className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1"
                   >
                     <Compass className="w-3.5 h-3.5" />
-                    <span>Redraw Perimeter (Click Map)</span>
+                    <span>Redraw New</span>
                   </button>
+                )}
 
-                  <button
-                    onClick={handleEditExistingVertices}
-                    className="w-full py-2.5 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1.5"
-                  >
-                    <Maximize2 className="w-3.5 h-3.5" />
-                    <span>Edit Existing Vertices</span>
-                  </button>
-                </div>
-              ) : (
-                <div className="space-y-2 animate-in fade-in">
-                  <div className="p-2.5 rounded-xl bg-amber-50 border border-amber-200 text-[11px] font-bold text-amber-900">
-                    Active: Click on map to place points ({drawnPoints.length} placed).
-                  </div>
+                <button
+                  onClick={isBoundaryDirty || isDrawing ? handleResetDefault : handleEditExistingVertices}
+                  className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  <span>{isBoundaryDirty || isDrawing ? 'Reset' : 'Refresh Pins'}</span>
+                </button>
+              </div>
 
-                  {/* Placed points quick selector */}
-                  {drawnPoints.length > 0 && (
-                    <div className="max-h-32 overflow-y-auto space-y-1 pr-0.5">
-                      {drawnPoints.map((pt, idx) => (
-                        <button
-                          key={idx}
-                          type="button"
-                          onClick={() => {
-                            setSelectedPointIdx(idx);
-                            setMapCenter([pt[1], pt[0]]);
-                          }}
-                          className={`w-full text-left px-2.5 py-1.5 rounded-xl border text-[10px] transition ${
-                            selectedPointIdx === idx
-                              ? 'bg-[#e6f4f1] border-[#095c54] text-[#0f2925] font-black'
-                              : 'bg-white border-slate-200 text-slate-600 hover:bg-slate-50 font-semibold'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between">
-                            <span>Point #{idx + 1}</span>
-                            <span className="font-mono text-[9px] text-slate-500">
-                              {pt[1].toFixed(4)}, {pt[0].toFixed(4)}
-                            </span>
-                          </div>
-                          <div className="truncate text-[10px] text-[#095c54]">
-                            {pointLocations[idx] || getNearestNavsariArea(pt[1], pt[0])}
-                          </div>
-                        </button>
-                      ))}
-                    </div>
-                  )}
-
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      onClick={handleUndoPoint}
-                      disabled={drawnPoints.length === 0}
-                      className="py-2 px-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 font-bold text-xs transition flex items-center justify-center gap-1"
-                    >
-                      <RotateCcw className="w-3.5 h-3.5" />
-                      <span>Undo Point</span>
-                    </button>
-
-                    <button
-                      onClick={handleClear}
-                      className="py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs transition flex items-center justify-center gap-1"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                      <span>Clear All</span>
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={handleSaveBoundary}
-                    disabled={saving || drawnPoints.length < 3}
-                    className="w-full py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white font-black text-xs transition flex items-center justify-center gap-1.5 shadow-sm"
-                  >
-                    {saving ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
-                    <span>Save {mode === 'city' ? 'City Geofence' : 'Ward Boundary'}</span>
-                  </button>
-
-                  <button
-                    onClick={handleResetDefault}
-                    className="w-full py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs transition"
-                  >
-                    Cancel / Reset
-                  </button>
-                </div>
+              {isDrawing && (
+                <button
+                  onClick={handleClear}
+                  className="w-full py-2 px-2.5 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 font-bold text-xs transition flex items-center justify-center gap-1"
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  <span>Clear All Points</span>
+                </button>
               )}
             </div>
           </div>
@@ -783,13 +966,19 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
         {/* Right Map Column: Above-Map Lat/Lng & Location Highlight Bar + Interactive Map */}
         <div className="lg:col-span-3 space-y-3">
           {/* LIVE LATITUDE, LONGITUDE & LOCATION NAME BAR DIRECTLY ABOVE THE MAP */}
-          <div className="bg-white rounded-2xl border border-[#cde6df] shadow-2xs p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className={`rounded-2xl border shadow-2xs p-3.5 sm:px-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 transition ${
+            activePointDisplay?.isDraggingNow
+              ? 'bg-amber-50/90 border-amber-300'
+              : 'bg-white border-[#cde6df]'
+          }`}>
             {activePointDisplay ? (
               <>
                 <div className="flex items-start sm:items-center gap-3 min-w-0">
                   <div
                     className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                      activePointDisplay.isLivePlaced
+                      activePointDisplay.isDraggingNow
+                        ? 'bg-red-600 text-white animate-pulse'
+                        : activePointDisplay.isLivePlaced
                         ? 'bg-[#095c54] text-white'
                         : 'bg-teal-50 text-[#095c54] border border-teal-200'
                     }`}
@@ -798,7 +987,11 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                   </div>
                   <div className="min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
-                      <span className="px-2 py-0.5 rounded-md bg-[#e6f4f1] text-[#095c54] text-[10px] font-black uppercase tracking-wider border border-[#a7f3d0]">
+                      <span className={`px-2 py-0.5 rounded-md text-[10px] font-black uppercase tracking-wider border ${
+                        activePointDisplay.isDraggingNow
+                          ? 'bg-red-100 text-red-800 border-red-300'
+                          : 'bg-[#e6f4f1] text-[#095c54] border-[#a7f3d0]'
+                      }`}>
                         {activePointDisplay.badge}
                       </span>
                       <span className="text-xs sm:text-sm font-black text-[#0f2925] truncate">
@@ -812,11 +1005,11 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                 </div>
 
                 <div className="flex items-center gap-2 shrink-0 flex-wrap">
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono">
+                  <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-mono">
                     <span className="text-slate-400 font-sans font-bold uppercase text-[9px] mr-1.5">Lat</span>
                     <strong className="text-[#095c54]">{activePointDisplay.lat.toFixed(6)}° N</strong>
                   </div>
-                  <div className="px-3 py-1.5 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono">
+                  <div className="px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-mono">
                     <span className="text-slate-400 font-sans font-bold uppercase text-[9px] mr-1.5">Lng</span>
                     <strong className="text-[#095c54]">{activePointDisplay.lng.toFixed(6)}° E</strong>
                   </div>
@@ -826,7 +1019,7 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
               <div className="flex items-center gap-2.5 text-xs text-slate-600 font-semibold">
                 <MapPin className="w-4 h-4 text-[#095c54] shrink-0" />
                 <span>
-                  Click anywhere on the map (or start drawing) to view live <strong>Latitude</strong>, <strong>Longitude</strong>, and highlighted <strong>Location Name</strong>.
+                  Drag any boundary corner or <strong>+</strong> edge handle directly on the map to see real-time <strong>Latitude</strong>, <strong>Longitude</strong>, and <strong>Street / Area Name</strong>.
                 </span>
               </div>
             )}
@@ -853,9 +1046,10 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
               />
 
-              {/* All Wards */}
+              {/* All Inactive Background Wards */}
               {wards.map(ward => {
                 const isSelected = mode === 'ward' && ward.ward_number === selectedWardNumber;
+                if (isSelected) return null; // Selected ward is rendered dynamically from draggable vertices below
                 if (!ward.boundary_coordinates || ward.boundary_coordinates.length < 3) return null;
                 const latLngs = ward.boundary_coordinates.map((p: number[]) => [p[1], p[0]] as [number, number]);
 
@@ -872,11 +1066,11 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                       }
                     }}
                     pathOptions={{
-                      color: isSelected ? '#095c54' : '#14b8a6',
-                      fillColor: isSelected ? '#095c54' : '#2dd4bf',
-                      fillOpacity: isSelected ? 0.3 : 0.07,
-                      weight: isSelected ? 3 : 1,
-                      dashArray: isSelected ? undefined : '4, 4'
+                      color: '#14b8a6',
+                      fillColor: '#2dd4bf',
+                      fillOpacity: 0.06,
+                      weight: 1.2,
+                      dashArray: '4, 4'
                     }}
                   >
                     {!isDrawing && (
@@ -892,53 +1086,38 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                 );
               })}
 
-              {/* Navsari City Outer Boundary Polygon */}
-              {cityBoundary.length > 2 && (
+              {/* Reference City Outer Boundary when editing a Ward */}
+              {mode === 'ward' && cityBoundary.length > 2 && (
                 <Polygon
                   positions={cityBoundary.map(p => [p[1], p[0]] as [number, number])}
-                  interactive={!isDrawing}
-                  eventHandlers={{
-                    click: (e) => {
-                      if (isDrawing) {
-                        handleAddPoint([e.latlng.lng, e.latlng.lat]);
-                      }
-                    }
-                  }}
+                  interactive={false}
                   pathOptions={{
                     color: '#043e39',
                     fillColor: '#095c54',
-                    fillOpacity: mode === 'city' ? 0.14 : 0.02,
-                    weight: mode === 'city' ? 3 : 1.5,
-                    dashArray: mode === 'city' ? undefined : '6, 6'
-                  }}
-                >
-                  {!isDrawing && (
-                    <Popup>
-                      <div className="text-xs font-bold text-[#0f2925]">
-                        <div className="font-black text-sm">Navsari Municipal Corporation (NMC)</div>
-                        <div className="text-slate-500">Official Municipal Jurisdiction Limits</div>
-                      </div>
-                    </Popup>
-                  )}
-                </Polygon>
-              )}
-
-              {/* Active Drawn / Edited Polygon */}
-              {isDrawing && currentPolygonLatLngs.length > 2 && (
-                <Polygon
-                  positions={currentPolygonLatLngs}
-                  interactive={false}
-                  pathOptions={{
-                    color: '#ef4444',
-                    fillColor: '#ef4444',
-                    fillOpacity: 0.22,
-                    weight: 2.5
+                    fillOpacity: 0.02,
+                    weight: 1.5,
+                    dashArray: '6, 6'
                   }}
                 />
               )}
 
-              {/* Inspected Pin (when clicking map outside drawing mode) with Permanent Highlighted Location Name */}
-              {!isDrawing && inspectedPoint && (
+              {/* Active Draggable / Edited Boundary Polygon */}
+              {currentPolygonLatLngs.length > 2 && (
+                <Polygon
+                  positions={currentPolygonLatLngs}
+                  interactive={false}
+                  pathOptions={{
+                    color: draggingPoint || isBoundaryDirty ? '#dc2626' : '#095c54',
+                    fillColor: draggingPoint || isBoundaryDirty ? '#ef4444' : '#0d9488',
+                    fillOpacity: draggingPoint || isBoundaryDirty ? 0.2 : 0.14,
+                    weight: 3,
+                    dashArray: isBoundaryDirty ? '6 4' : undefined
+                  }}
+                />
+              )}
+
+              {/* Inspected Pin (when clicking map outside redraw mode) */}
+              {!isDrawing && !draggingPoint && inspectedPoint && (
                 <Marker position={[inspectedPoint.lat, inspectedPoint.lng]} icon={inspectPinIcon}>
                   <Tooltip permanent direction="top" offset={[0, -10]}>
                     <div className="text-[11px] font-black text-[#0f2925] px-1">
@@ -948,54 +1127,123 @@ export const BoundaryManagement: React.FC<BoundaryManagementProps> = ({
                 </Marker>
               )}
 
-              {/* Vertex Markers with Permanent Highlighted Location Name Tooltips ON the Map */}
-              {isDrawing &&
+              {/* Draggable Midpoint Handles (+ icons between vertices to add corners seamlessly) */}
+              {!isDrawing &&
+                drawnPoints.length >= 3 &&
                 drawnPoints.map((pt, idx) => {
-                  const isActivePt = idx === selectedPointIdx || (selectedPointIdx === null && idx === drawnPoints.length - 1);
-                  const locLabel = pointLocations[idx] || getNearestNavsariArea(pt[1], pt[0]);
-                  const shortLabel = locLabel.length > 34 ? `${locLabel.slice(0, 34)}…` : locLabel;
+                  const nextPt = drawnPoints[(idx + 1) % drawnPoints.length];
+                  const midLat = (pt[1] + nextPt[1]) / 2;
+                  const midLng = (pt[0] + nextPt[0]) / 2;
+                  const isDraggingThisMid = draggingPoint?.isMidpoint && draggingPoint.index === idx;
                   return (
                     <Marker
-                      key={idx}
-                      position={[pt[1], pt[0]]}
+                      key={`mid-${mode}-${selectedWardNumber}-${idx}`}
+                      position={[midLat, midLng]}
                       draggable={true}
-                      icon={isActivePt ? activeVertexIcon : vertexIcon}
+                      icon={midpointHandleIcon}
+                      zIndexOffset={200}
                       eventHandlers={{
-                        click: () => setSelectedPointIdx(idx),
+                        click: () => handleInsertMidpoint(idx, midLat, midLng),
+                        drag: e => handleMidpointDragMove(idx, e.target.getLatLng()),
                         dragend: e => {
-                          handleVertexDrag(idx, e.target.getLatLng());
+                          const ll = e.target.getLatLng();
+                          handleInsertMidpoint(idx, ll.lat, ll.lng);
                         }
                       }}
                     >
-                      <Tooltip permanent direction="top" offset={[0, -10]}>
-                        <div className={`text-[10px] font-black px-0.5 ${isActivePt ? 'text-red-700' : 'text-[#095c54]'}`}>
-                          #{idx + 1} · {shortLabel}
-                        </div>
-                      </Tooltip>
-                      <Popup>
-                        <div className="text-xs font-bold space-y-1">
-                          <div className="font-black text-[#095c54]">Vertex #{idx + 1}</div>
-                          <div>{locLabel}</div>
-                          <div className="font-mono text-[10px] text-slate-600">
-                            Lat: {pt[1].toFixed(6)}, Lng: {pt[0].toFixed(6)}
+                      {isDraggingThisMid && draggingPoint && (
+                        <Tooltip permanent direction="top" offset={[0, -10]}>
+                          <div className="text-[10px] font-black text-red-700 px-1">
+                            New Corner · {draggingPoint.lat.toFixed(5)}°N, {draggingPoint.lng.toFixed(5)}°E · {draggingPoint.locationName}
                           </div>
-                          <div className="text-[10px] text-slate-400">Drag marker to adjust boundary</div>
-                        </div>
-                      </Popup>
+                        </Tooltip>
+                      )}
                     </Marker>
                   );
                 })}
+
+              {/* Always-Draggable Vertex Markers with Live Coordinate + Area Name Tooltip While Dragging */}
+              {drawnPoints.map((pt, idx) => {
+                const isDraggingThis = draggingPoint && !draggingPoint.isMidpoint && draggingPoint.index === idx;
+                const isActivePt = isDraggingThis || idx === selectedPointIdx;
+                const liveLat = isDraggingThis ? draggingPoint.lat : pt[1];
+                const liveLng = isDraggingThis ? draggingPoint.lng : pt[0];
+                const locLabel = isDraggingThis
+                  ? draggingPoint.locationName
+                  : pointLocations[idx] || getNearestNavsariArea(pt[1], pt[0]);
+                const shortLabel = locLabel.length > 32 ? `${locLabel.slice(0, 32)}…` : locLabel;
+
+                return (
+                  <Marker
+                    key={`vtx-${mode}-${selectedWardNumber}-${idx}`}
+                    position={[pt[1], pt[0]]}
+                    draggable={true}
+                    icon={isActivePt ? activeVertexIcon : vertexIcon}
+                    zIndexOffset={isActivePt ? 600 : 400}
+                    eventHandlers={{
+                      click: () => {
+                        setSelectedPointIdx(idx);
+                        resolveAndStorePointLocation(idx, pt[0], pt[1]);
+                      },
+                      dragstart: () => {
+                        setSelectedPointIdx(idx);
+                        setDraggingPoint({
+                          index: idx,
+                          lat: pt[1],
+                          lng: pt[0],
+                          locationName: pointLocations[idx] || getNearestNavsariArea(pt[1], pt[0]),
+                          isMidpoint: false
+                        });
+                      },
+                      drag: e => {
+                        handleVertexDragMove(idx, e.target.getLatLng());
+                      },
+                      dragend: e => {
+                        handleVertexDragEnd(idx, e.target.getLatLng());
+                      }
+                    }}
+                  >
+                    <Tooltip permanent={Boolean(isActivePt)} direction="top" offset={[0, -12]}>
+                      <div className={`text-[10px] font-black px-0.5 ${isDraggingThis ? 'text-red-700' : 'text-[#095c54]'}`}>
+                        #{idx + 1} · {liveLat.toFixed(4)}°N, {liveLng.toFixed(4)}°E · {shortLabel}
+                      </div>
+                    </Tooltip>
+                    <Popup>
+                      <div className="text-xs font-bold space-y-1.5">
+                        <div className="font-black text-[#095c54]">Boundary Point #{idx + 1}</div>
+                        <div className="text-slate-700">{locLabel}</div>
+                        <div className="font-mono text-[10px] text-slate-600">
+                          Lat: {liveLat.toFixed(6)}, Lng: {liveLng.toFixed(6)}
+                        </div>
+                        {drawnPoints.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemoveVertex(idx)}
+                            className="w-full py-1 px-2 rounded-lg bg-red-50 hover:bg-red-100 text-red-700 text-[10px] font-black"
+                          >
+                            Remove This Vertex
+                          </button>
+                        )}
+                      </div>
+                    </Popup>
+                  </Marker>
+                );
+              })}
             </MapContainer>
 
             {/* Floating Status Pill over Map */}
             <div className="absolute top-4 left-14 z-[1000] bg-white/95 backdrop-blur-xs px-3.5 py-2 rounded-2xl border border-slate-200 text-xs font-bold text-slate-800 shadow-md flex items-center gap-2">
-              <span className={`w-2.5 h-2.5 rounded-full ${isDrawing ? 'bg-red-500 animate-pulse' : 'bg-emerald-500'}`} />
+              <span className={`w-2.5 h-2.5 rounded-full ${draggingPoint || isDrawing ? 'bg-red-500 animate-pulse' : isBoundaryDirty ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'}`} />
               <span>
-                {isDrawing
-                  ? `Drawing Active (${drawnPoints.length} vertices) · Click map to place point`
+                {draggingPoint
+                  ? `Dragging Boundary Point (${draggingPoint.lat.toFixed(5)}, ${draggingPoint.lng.toFixed(5)})`
+                  : isDrawing
+                  ? `Redrawing (${drawnPoints.length} vertices) · Click map to place points`
+                  : isBoundaryDirty
+                  ? `Unsaved Drag Changes (${drawnPoints.length} vertices) · Click Save`
                   : mode === 'city'
-                  ? 'Navsari City Geofence Active'
-                  : `Ward ${selectedWardNumber} Boundary Active`}
+                  ? `Navsari City Boundary (${drawnPoints.length} vertices) · Drag points to edit`
+                  : `Ward ${selectedWardNumber} Boundary (${drawnPoints.length} vertices) · Drag points to edit`}
               </span>
             </div>
           </div>

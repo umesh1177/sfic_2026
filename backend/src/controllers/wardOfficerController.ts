@@ -3569,6 +3569,62 @@ export class WardOfficerController {
     }
   }
 
+  /**
+   * PUT /api/ward/citizen-feedback/:id
+   */
+  public static async updateCitizenFeedback(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const { rating, feedback_text, resolution_satisfactory } = req.body;
+
+      if (rating !== undefined && (Number(rating) < 1 || Number(rating) > 5)) {
+        res.status(400).json({ success: false, error: 'Rating must be between 1 and 5.' });
+        return;
+      }
+
+      const updated = await DbRepository.updateCitizenFeedback(id, {
+        rating: rating !== undefined ? Number(rating) : undefined,
+        feedback_text: feedback_text !== undefined ? String(feedback_text) : undefined,
+        resolution_satisfactory:
+          resolution_satisfactory !== undefined ? Boolean(resolution_satisfactory) : undefined
+      });
+
+      if (!updated) {
+        res.status(404).json({ success: false, error: 'Citizen feedback review not found.' });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        data: updated,
+        message: 'Citizen feedback review updated successfully.'
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
+  /**
+   * DELETE /api/ward/citizen-feedback/:id
+   */
+  public static async deleteCitizenFeedback(req: AuthenticatedRequest, res: Response): Promise<void> {
+    try {
+      const { id } = req.params;
+      const deleted = await DbRepository.deleteCitizenFeedback(id);
+      if (!deleted) {
+        res.status(404).json({ success: false, error: 'Citizen feedback review not found.' });
+        return;
+      }
+
+      res.status(200).json({
+        success: true,
+        message: 'Citizen feedback review deleted permanently.'
+      });
+    } catch (err: any) {
+      res.status(500).json({ success: false, error: err.message });
+    }
+  }
+
   public static async deleteTeam(req: AuthenticatedRequest, res: Response): Promise<void> {
     try {
       const { id } = req.params;

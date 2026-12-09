@@ -1,5 +1,8 @@
 import L from 'leaflet';
+import { useState, useEffect, useCallback } from 'react';
 import { OFFICIAL_NAVSARI_WARDS_GEOJSON } from './mapConfig.js';
+import { api } from '../services/api.js';
+import { useRealtimeRefresh } from '../services/realtime.js';
 
 export type LandmarkKind = 'area' | 'road' | 'circle';
 
@@ -9,13 +12,6 @@ export interface WardLandmark {
   lat: number;
   lng: number;
 }
-
-export const WORLD_MASK_RING: [number, number][] = [
-  [85, -180],
-  [85, 180],
-  [-85, 180],
-  [-85, -180]
-];
 
 export function toSafeNavsariLatLng(a: number, b: number): [number, number] | null {
   if (!Number.isFinite(a) || !Number.isFinite(b) || a === 0 || b === 0) return null;
@@ -35,29 +31,120 @@ export function getPolygonLatLngsFromFeature(wardFeature: any): [number, number]
   return pts;
 }
 
-export function isPointInsidePolygon(lat: number, lng: number, polygon: [number, number][]): boolean {
-  if (polygon.length < 3) return false;
+/**
+ * Strict point-in-polygon OR directly on polygon boundary check.
+ * Excludes any coordinate strictly outside the drawn ward boundary.
+ */
+export function isPointOnOrInsidePolygon(
+  lat: number,
+  lng: number,
+  polygon: [number, number][],
+  boundaryEpsDeg = 0.00018
+): boolean {
+  if (polygon.length < 3 || !Number.isFinite(lat) || !Number.isFinite(lng) || lat === 0 || lng === 0) {
+    return false;
+  }
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const yi = polygon[i][0];
-    const xi = polygon[i][1];
-    const yj = polygon[j][0];
-    const xj = polygon[j][1];
-    const intersect = (yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
+    const y1 = polygon[i][0];
+    const x1 = polygon[i][1];
+    const y2 = polygon[j][0];
+    const x2 = polygon[j][1];
+
+    // Check proximity to boundary segment so points resting on the drawn border are included
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const lenSq = dx * dx + dy * dy;
+    if (lenSq > 0) {
+      const t = Math.max(0, Math.min(1, ((lng - x1) * dx + (lat - y1) * dy) / lenSq));
+      const projLng = x1 + t * dx;
+      const projLat = y1 + t * dy;
+      if (Math.hypot(lat - projLat, lng - projLng) <= boundaryEpsDeg) {
+        return true;
+      }
+    }
+
+    const intersect = (y1 > lat) !== (y2 > lat) && lng < ((x2 - x1) * (lat - y1)) / (y2 - y1 + 1e-12) + x1;
     if (intersect) inside = !inside;
   }
   return inside;
 }
 
-export function getWardPolygonByNumber(wardNumber: number): {
+export function isPointInsidePolygon(lat: number, lng: number, polygon: [number, number][]): boolean {
+  return isPointOnOrInsidePolygon(lat, lng, polygon);
+}
+
+// Shared live GeoJSON store so edits saved in Super Admin immediately propagate across all maps
+let cachedLiveWardsGeoJson: any = OFFICIAL_NAVSARI_WARDS_GEOJSON;
+const liveGeoJsonListeners = new Set<(gj: any) => void>();
+
+export function setLiveWardsGeoJsonCache(gj: any): void {
+  if (gj && Array.isArray(gj.features) && gj.features.length > 0) {
+    cachedLiveWardsGeoJson = gj;
+    liveGeoJsonListeners.forEach(fn => fn(cachedLiveWardsGeoJson));
+  }
+}
+
+export async function refreshLiveWardsGeoJson(): Promise<any> {
+  try {
+    const res = await api.getWardsGeoJson();
+    if (res?.data && Array.isArray(res.data.features) && res.data.features.length > 0) {
+      setLiveWardsGeoJsonCache(res.data);
+      return res.data;
+    }
+  } catch {
+    // Keep existing cached / fallback GeoJSON
+  }
+  return cachedLiveWardsGeoJson;
+}
+
+export function useLiveWardsGeoJson() {
+  const [wardsGeoJson, setWardsGeoJson] = useState<any>(cachedLiveWardsGeoJson);
+
+  const reload = useCallback(() => {
+    refreshLiveWardsGeoJson();
+  }, []);
+
+  useEffect(() => {
+    liveGeoJsonListeners.add(setWardsGeoJson);
+    refreshLiveWardsGeoJson();
+    return () => {
+      liveGeoJsonListeners.delete(setWardsGeoJson);
+    };
+  }, []);
+
+  useRealtimeRefresh(['admin', 'analytics'], () => {
+    refreshLiveWardsGeoJson();
+  });
+
+  return { wardsGeoJson, reloadWardsGeoJson: reload };
+}
+
+export function getWardPolygonByNumber(
+  wardNumber: number,
+  geoJsonSource?: any
+): {
   feature: any;
   polygon: [number, number][];
   center: [number, number];
   wardName: string;
 } {
-  const features = OFFICIAL_NAVSARI_WARDS_GEOJSON.features || [];
-  const feature = features.find((f: any) => Number(f?.properties?.ward_number) === Number(wardNumber)) || features[0];
-  const polygon = getPolygonLatLngsFromFeature(feature);
+  const source =
+    geoJsonSource && Array.isArray(geoJsonSource.features) && geoJsonSource.features.length > 0
+      ? geoJsonSource
+      : cachedLiveWardsGeoJson || OFFICIAL_NAVSARI_WARDS_GEOJSON;
+  const features = source.features || [];
+  let feature = features.find((f: any) => Number(f?.properties?.ward_number) === Number(wardNumber));
+  let polygon = getPolygonLatLngsFromFeature(feature);
+
+  if (polygon.length < 3) {
+    const fb = (OFFICIAL_NAVSARI_WARDS_GEOJSON.features || []).find(
+      (f: any) => Number(f?.properties?.ward_number) === Number(wardNumber)
+    ) || OFFICIAL_NAVSARI_WARDS_GEOJSON.features?.[0];
+    feature = feature || fb;
+    polygon = getPolygonLatLngsFromFeature(fb);
+  }
+
   const wardName = feature?.properties?.ward_name || `Ward ${wardNumber}`;
 
   if (polygon.length >= 3) {
@@ -151,8 +238,20 @@ const RAW_WARD_LANDMARKS: Record<number, WardLandmark[]> = {
   ]
 };
 
-export function getWardLandmarks(wardNumber: number): WardLandmark[] {
-  const { polygon, center } = getWardPolygonByNumber(wardNumber);
+export function getWardLandmarks(
+  wardNumber: number,
+  customPolygon?: [number, number][]
+): WardLandmark[] {
+  const { polygon: livePolygon, center: liveCenter } = getWardPolygonByNumber(wardNumber);
+  const polygon = customPolygon && customPolygon.length >= 3 ? customPolygon : livePolygon;
+  const center: [number, number] =
+    polygon.length >= 3
+      ? (() => {
+          const b = L.latLngBounds(polygon.map(p => L.latLng(p[0], p[1])));
+          const c = b.getCenter();
+          return [c.lat, c.lng];
+        })()
+      : liveCenter;
   const raw = RAW_WARD_LANDMARKS[Number(wardNumber)] || [
     { name: `Ward ${wardNumber} Civic Center`, kind: 'area', lat: center[0], lng: center[1] },
     { name: `Ward ${wardNumber} Main Road`, kind: 'road', lat: center[0] + 0.002, lng: center[1] - 0.002 },
@@ -160,14 +259,14 @@ export function getWardLandmarks(wardNumber: number): WardLandmark[] {
   ];
 
   return raw.map((item, idx) => {
-    if (polygon.length < 3 || isPointInsidePolygon(item.lat, item.lng, polygon)) {
+    if (polygon.length < 3 || isPointOnOrInsidePolygon(item.lat, item.lng, polygon)) {
       return item;
     }
     // Pull proportionally toward ward centroid until strictly inside
     for (let t = 0.25; t <= 0.9; t += 0.2) {
       const nLat = item.lat + (center[0] - item.lat) * t;
       const nLng = item.lng + (center[1] - item.lng) * t;
-      if (isPointInsidePolygon(nLat, nLng, polygon)) {
+      if (isPointOnOrInsidePolygon(nLat, nLng, polygon)) {
         return { ...item, lat: nLat, lng: nLng };
       }
     }

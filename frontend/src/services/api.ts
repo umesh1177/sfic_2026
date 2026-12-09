@@ -567,6 +567,39 @@ class ApiService {
     );
   }
 
+  async updateRecognitionPost(
+    postId: string,
+    payload: {
+      title: string;
+      description: string;
+      hero_role?: string;
+      badge_title?: string;
+      achievement_stats?: string;
+      image_url?: string;
+      before_image_url?: string;
+      after_image_url?: string;
+      after_photos?: string[];
+      before_photos?: string[];
+    }
+  ) {
+    return this.request<{ success: boolean; data: CommunityRecognitionPost; message?: string }>(
+      `/community/recognition-posts/${postId}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }
+    );
+  }
+
+  async deleteRecognitionPost(postId: string) {
+    return this.request<{ success: boolean; message: string }>(
+      `/community/recognition-posts/${postId}`,
+      {
+        method: 'DELETE'
+      }
+    );
+  }
+
   // --- NOTIFICATIONS & SUPPORT ---
 
   async getNotifications() {
@@ -1263,6 +1296,28 @@ class ApiService {
   async getCitizenFeedback(wardNumber?: number) {
     const q = wardNumber ? `?ward_number=${wardNumber}` : '';
     return this.request<{ success: boolean; data: any[]; total: number }>(`/complaints/feedback${q}`);
+  }
+
+  async updateCitizenFeedback(
+    id: string,
+    payload: { rating: number; feedback_text: string; resolution_satisfactory: boolean }
+  ) {
+    return this.request<{ success: boolean; data: any; message?: string }>(
+      `/ward/citizen-feedback/${id}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload)
+      }
+    );
+  }
+
+  async deleteCitizenFeedback(id: string) {
+    return this.request<{ success: boolean; message: string }>(
+      `/ward/citizen-feedback/${id}`,
+      {
+        method: 'DELETE'
+      }
+    );
   }
 
   async deleteWardTeam(id: string) {

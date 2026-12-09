@@ -11,12 +11,12 @@ import {
 import L from 'leaflet';
 import { Navigation, BarChart3, Users, MapPin } from 'lucide-react';
 import {
-  WORLD_MASK_RING,
+  useLiveWardsGeoJson,
   getWardPolygonByNumber,
   getWardLandmarks,
   createGeographicLandmarkIcon,
   toSafeNavsariLatLng,
-  isPointInsidePolygon
+  isPointOnOrInsidePolygon
 } from '../../config/wardLandmarks.js';
 
 interface ActiveTeamsMapProps {
@@ -38,7 +38,7 @@ function projectCoordInsideWard(
   if (parsed) {
     const [lat, lng] = parsed;
     if (lat >= 20.85 && lat <= 21.05 && lng >= 72.85 && lng <= 73.05) {
-      if (polygon.length < 3 || isPointInsidePolygon(lat, lng, polygon)) {
+      if (polygon.length < 3 || isPointOnOrInsidePolygon(lat, lng, polygon)) {
         return [lat, lng];
       }
     }
@@ -47,7 +47,7 @@ function projectCoordInsideWard(
   const dist = 0.0014 + (idx % 4) * 0.0007;
   const candLat = center[0] + Math.sin(angle) * dist;
   const candLng = center[1] + Math.cos(angle) * dist;
-  if (polygon.length < 3 || isPointInsidePolygon(candLat, candLng, polygon)) {
+  if (polygon.length < 3 || isPointOnOrInsidePolygon(candLat, candLng, polygon)) {
     return [candLat, candLng];
   }
   return [center[0] + Math.sin(angle) * 0.0006, center[1] + Math.cos(angle) * 0.0006];
@@ -257,11 +257,15 @@ export const ActiveTeamsMap: React.FC<ActiveTeamsMapProps> = ({
   onSelectTeamPerformance
 }) => {
   const resolvedWard = Number(wardNumber || teams[0]?.ward_number || 3);
+  const { wardsGeoJson } = useLiveWardsGeoJson();
   const { polygon: wardPolygon, center: wardCenter, wardName } = useMemo(
-    () => getWardPolygonByNumber(resolvedWard),
-    [resolvedWard]
+    () => getWardPolygonByNumber(resolvedWard, wardsGeoJson),
+    [resolvedWard, wardsGeoJson]
   );
-  const wardLandmarks = useMemo(() => getWardLandmarks(resolvedWard), [resolvedWard]);
+  const wardLandmarks = useMemo(
+    () => getWardLandmarks(resolvedWard, wardPolygon),
+    [resolvedWard, wardPolygon]
+  );
 
   const [mapFilter, setMapFilter] = useState<'all' | 'assigned' | 'working' | 'off_duty'>('all');
   const [fitTick, setFitTick] = useState(0);
@@ -367,30 +371,19 @@ export const ActiveTeamsMap: React.FC<ActiveTeamsMapProps> = ({
             url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
           />
 
-          {/* Crisp Ward-Only Cutout (Zero blurred outer area) */}
+          {/* Highlighted Ward Boundary (Full Clear Map Surrounding) */}
           {wardPolygon.length >= 3 && (
-            <>
-              <Polygon
-                positions={[WORLD_MASK_RING, wardPolygon]}
-                interactive={false}
-                pathOptions={{
-                  color: 'transparent',
-                  weight: 0,
-                  fillColor: '#f8fafc',
-                  fillOpacity: 1
-                }}
-              />
-              <Polygon
-                positions={wardPolygon}
-                interactive={false}
-                pathOptions={{
-                  color: '#095c54',
-                  weight: 3.5,
-                  fillColor: '#10b981',
-                  fillOpacity: 0.04
-                }}
-              />
-            </>
+            <Polygon
+              positions={wardPolygon}
+              interactive={false}
+              pathOptions={{
+                color: '#095c54',
+                weight: 3,
+                fillColor: '#0d9488',
+                fillOpacity: 0.09,
+                dashArray: '6 4'
+              }}
+            />
           )}
 
           {/* Highlighted Areas, Roads & Circles Inside Ward */}

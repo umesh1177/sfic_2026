@@ -26,17 +26,11 @@ import {
   OFFICIAL_NAVSARI_CITY_BOUNDARY,
   OFFICIAL_NAVSARI_WARDS_GEOJSON
 } from '../../config/mapConfig.js';
+import { isPointOnOrInsidePolygon } from '../../config/wardLandmarks.js';
 
 interface NavsariMapProps {
   lang?: Language;
 }
-
-const WORLD_MASK_RING: [number, number][] = [
-  [85, -180],
-  [85, 180],
-  [-85, 180],
-  [-85, -180]
-];
 
 // Subtle political state-map colors for Navsari's 13 interlocking wards
 const WARD_STATE_PALETTE = [
@@ -84,46 +78,22 @@ function getCentroid(polygon: [number, number][]): [number, number] {
   return [avgLat, avgLng];
 }
 
-function isPointInLatLngPolygon(lat: number, lng: number, polygon: [number, number][]): boolean {
-  if (polygon.length < 3) return false;
-  let inside = false;
-  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
-    const yi = polygon[i][0];
-    const xi = polygon[i][1];
-    const yj = polygon[j][0];
-    const xj = polygon[j][1];
-    const intersect = (yi > lat) !== (yj > lat) && lng < ((xj - xi) * (lat - yi)) / (yj - yi + 1e-12) + xi;
-    if (intersect) inside = !inside;
-  }
-  return inside;
-}
-
-function projectPointIntoWardOrCity(
+function getStrictComplaintCoords(
   rawLat: any,
   rawLng: any,
   wardPolygon: [number, number][],
-  wardCenter: [number, number],
-  fallbackIdx: number
-): [number, number] {
+  cityPolygon: [number, number][]
+): [number, number] | null {
   const parsed = toSafeNavsariLatLng(Number(rawLat), Number(rawLng));
-  if (parsed) {
-    const [lat, lng] = parsed;
-    if (lat >= 20.85 && lat <= 21.05 && lng >= 72.85 && lng <= 73.05) {
-      return [lat, lng];
-    }
+  if (!parsed) return null;
+  const [lat, lng] = parsed;
+  if (wardPolygon.length >= 3) {
+    return isPointOnOrInsidePolygon(lat, lng, wardPolygon) ? [lat, lng] : null;
   }
-
-  const angle = fallbackIdx * 2.39996;
-  const step = 0.0008 + (fallbackIdx % 4) * 0.00055;
-  const candLat = wardCenter[0] + Math.sin(angle) * step;
-  const candLng = wardCenter[1] + Math.cos(angle) * step;
-  if (wardPolygon.length >= 3 && isPointInLatLngPolygon(candLat, candLng, wardPolygon)) {
-    return [candLat, candLng];
+  if (cityPolygon.length >= 3) {
+    return isPointOnOrInsidePolygon(lat, lng, cityPolygon) ? [lat, lng] : null;
   }
-  return [
-    wardCenter[0] + Math.sin(angle) * 0.00045,
-    wardCenter[1] + Math.cos(angle) * 0.00045
-  ];
+  return [lat, lng];
 }
 
 function getCategoryGlyph(categoryName: string = ''): string {
@@ -494,24 +464,25 @@ export const NavsariMap: React.FC<NavsariMapProps> = () => {
     return Array.from(map.values()).sort();
   }, [categoriesList, complaints]);
 
-  // Filtered Citywide Complaints across all wards
+  // Filtered Citywide Complaints STRICTLY inside their drawn ward/city boundary
   const filteredComplaints = useMemo(() => {
     return complaints
-      .map((c, idx) => {
+      .map(c => {
         const wn = Number(c.location?.ward_number ?? c.ward_number ?? 3);
         const ws = wardShapeByNum.get(wn);
         const wardPoly = ws?.polygon || [];
-        const wardCenter = ws?.center || [20.9325, 72.9280];
         const rawLat = c.location?.latitude ?? c.latitude;
         const rawLng = c.location?.longitude ?? c.longitude;
-        const [lat, lng] = projectPointIntoWardOrCity(rawLat, rawLng, wardPoly, wardCenter, idx);
+        const strictCoords = getStrictComplaintCoords(rawLat, rawLng, wardPoly, cityPolygonLatLngs);
+        if (!strictCoords) return null;
         return {
           ...c,
           _ward: wn,
-          _lat: lat,
-          _lng: lng
+          _lat: strictCoords[0],
+          _lng: strictCoords[1]
         };
       })
+      .filter((c): c is any => c !== null)
       .filter(c => {
         if (wardFilter !== 'all' && Number(wardFilter) !== c._ward) {
           return false;
@@ -559,7 +530,7 @@ export const NavsariMap: React.FC<NavsariMapProps> = () => {
         }
         return true;
       });
-  }, [complaints, wardShapeByNum, wardFilter, statusFilter, categoryFilter, startDate, endDate, searchQuery]);
+  }, [complaints, wardShapeByNum, cityPolygonLatLngs, wardFilter, statusFilter, categoryFilter, startDate, endDate, searchQuery]);
 
   // Dynamic Hotspots across Navsari (respecting Ward + Status + Category + Date + Search filters)
   const navsariHotspots = useMemo(() => {
@@ -973,29 +944,18 @@ export const NavsariMap: React.FC<NavsariMapProps> = () => {
                 url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
               />
 
-              {/* Outside Navsari Veil Mask + Outer Navsari Municipal Border */}
+              {/* Outer Navsari Municipal Border (Full Clear Map Surrounding) */}
               {cityPolygonLatLngs.length >= 3 && (
-                <>
-                  <Polygon
-                    positions={[WORLD_MASK_RING, cityPolygonLatLngs]}
-                    interactive={false}
-                    pathOptions={{
-                      color: 'transparent',
-                      weight: 0,
-                      fillColor: '#f1f5f9',
-                      fillOpacity: 0.86
-                    }}
-                  />
-                  <Polygon
-                    positions={cityPolygonLatLngs}
-                    interactive={false}
-                    pathOptions={{
-                      color: '#043e39',
-                      weight: 3.5,
-                      fill: false
-                    }}
-                  />
-                </>
+                <Polygon
+                  positions={cityPolygonLatLngs}
+                  interactive={false}
+                  pathOptions={{
+                    color: '#043e39',
+                    weight: 3.5,
+                    dashArray: '8 5',
+                    fill: false
+                  }}
+                />
               )}
 
               {/* All 13 Interlocking State-Style Ward Borders + Ward Names */}

@@ -40,6 +40,76 @@ interface ComplaintCatalogueProps {
   onNavigateTab?: (tab: string) => void;
 }
 
+function formatCleanAddress(raw: string = ''): string {
+  return raw
+    .replace(/;+/g, ', ')
+    .replace(/\s*,\s*/g, ', ')
+    .replace(/(,\s*){2,}/g, ', ')
+    .trim();
+}
+
+function formatTaskCodeShort(raw?: string | null): string {
+  if (!raw) return 'Task Dispatched';
+  const str = String(raw).trim();
+  if (str.length <= 16) return str.toUpperCase();
+  const reopenMatch = str.match(/reopen-([a-f0-9]{6})/i);
+  if (reopenMatch) return `REOPEN-${reopenMatch[1].toUpperCase()}`;
+  const hexMatch = str.match(/([a-f0-9]{6,8})(?:-\d+)?$/i);
+  if (hexMatch) return `TSK-${hexMatch[1].slice(0, 6).toUpperCase()}`;
+  return `${str.slice(0, 14).toUpperCase()}…`;
+}
+
+function getProgressBadgeVisual(rawStatus: string = '') {
+  const s = String(rawStatus || 'Not Assigned');
+  if (s.includes('Verified') || s.includes('Resolved')) {
+    return {
+      label: s.length > 22 ? 'Verified Complete' : s,
+      cls: 'bg-emerald-50 text-emerald-800 border-emerald-200',
+      dot: 'bg-emerald-500'
+    };
+  }
+  if (s.includes('Reopened')) {
+    return {
+      label: 'Reopened · Action Req.',
+      cls: 'bg-purple-50 text-purple-800 border-purple-200',
+      dot: 'bg-purple-500'
+    };
+  }
+  if (s.includes('Overdue')) {
+    return {
+      label: 'SLA Overdue',
+      cls: 'bg-rose-50 text-rose-800 border-rose-200',
+      dot: 'bg-rose-500 animate-pulse'
+    };
+  }
+  if (s.includes('Evidence')) {
+    return {
+      label: 'Evidence Submitted',
+      cls: 'bg-sky-50 text-sky-800 border-sky-200',
+      dot: 'bg-sky-500'
+    };
+  }
+  if (s.includes('Progress')) {
+    return {
+      label: 'Work In Progress',
+      cls: 'bg-teal-50 text-teal-800 border-teal-200',
+      dot: 'bg-teal-500'
+    };
+  }
+  if (s.includes('Assigned') && !s.includes('Not')) {
+    return {
+      label: 'Team Assigned',
+      cls: 'bg-indigo-50 text-indigo-800 border-indigo-200',
+      dot: 'bg-indigo-500'
+    };
+  }
+  return {
+    label: s,
+    cls: 'bg-amber-50 text-amber-800 border-amber-200',
+    dot: 'bg-amber-500'
+  };
+}
+
 export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialFilter, onNavigateTab }) => {
   const [complaints, setComplaints] = useState<any[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -490,213 +560,231 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
         <div className="space-y-3">
           {/* Desktop Table View (Hidden on mobile) */}
           <div className="hidden lg:block bg-white rounded-3xl border border-[#e2e8f0] overflow-hidden shadow-xs">
-            <table className="w-full text-left border-collapse">
-              <thead>
-                <tr className="bg-slate-50/80 border-b border-[#e2e8f0] text-[10px] font-black uppercase text-slate-500 tracking-wider">
-                  <th className="py-3 px-4">Complaint ID & Category</th>
-                  <th className="py-3 px-4">Location / Landmark</th>
-                  <th className="py-3 px-4">Priority & SLA</th>
-                  <th className="py-3 px-4 text-center">Raise Count</th>
-                  <th className="py-3 px-4">Assigned Unit & Leader</th>
-                  <th className="py-3 px-4">Progress Status</th>
-                  <th className="py-3 px-4 text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 text-xs font-medium">
-                {displayedComplaints.map(complaint => {
-                  const isTeamAssigned = Boolean(
-                    complaint.assigned_team_name &&
-                    complaint.assigned_team_name !== 'Unassigned' &&
-                    !['submitted', 'under_review', 'pending', 'rejected'].includes(complaint.status)
-                  );
-                  return (
-                  <React.Fragment key={complaint.id}>
-                    <tr className="hover:bg-slate-50/80 transition group">
-                    {/* ID & Category */}
-                    <td className="py-3.5 px-4">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-xs font-black text-[#095c54]">
-                          {complaint.complaint_number}
-                        </span>
-                        {complaint.reopen_count > 0 && (
-                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-purple-100 text-purple-800 border border-purple-200">
-                            Reopened ×{complaint.reopen_count}
-                          </span>
-                        )}
-                        {complaint.reopen_request?.status === 'pending' && (
-                          <span className="text-[10px] font-black px-1.5 py-0.2 rounded-md bg-rose-100 text-rose-800 border border-rose-300">
-                            Red Flag Reopen Request
-                          </span>
-                        )}
-                      </div>
-                      <p className="text-xs font-extrabold text-[#0f2925] mt-0.5 truncate max-w-xs">
-                        {complaint.category_name}
-                      </p>
-                      <p className="text-[10px] text-slate-400">
-                        {new Date(complaint.submitted_at).toLocaleDateString('en-IN', {
-                          day: 'numeric',
-                          month: 'short'
-                        })} · By Anonymous Citizen
-                      </p>
-                    </td>
-
-                    {/* Location */}
-                    <td className="py-3.5 px-4">
-                      <p className="text-xs font-bold text-slate-700 truncate max-w-xs">
-                        {complaint.location?.landmark || complaint.location?.address}
-                      </p>
-                      <p className="text-[10px] text-slate-400">Ward {complaint.location?.ward_number || 3} · Navsari</p>
-                    </td>
-
-                    {/* Priority & SLA */}
-                    <td className="py-3.5 px-4">
-                      <span
-                        className={`text-[10px] font-black px-2 py-0.5 rounded-full uppercase tracking-wider ${
-                          complaint.priority === 'urgent'
-                            ? 'bg-red-50 text-red-800 border border-red-200'
-                            : complaint.priority === 'high'
-                            ? 'bg-orange-50 text-orange-800 border border-orange-200'
-                            : 'bg-slate-100 text-slate-700'
-                        }`}
-                      >
-                        {complaint.priority}
-                      </span>
-                      <p className="text-[10px] text-slate-500 mt-1 flex items-center gap-1">
-                        <Clock className="w-3 h-3 text-slate-400" />
-                        <span>{complaint.days_pending}d pending</span>
-                      </p>
-                    </td>
-
-                    {/* Raise Count */}
-                    <td className="py-3.5 px-4 text-center">
-                      <span
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 text-[#095c54] border border-teal-200 text-xs font-black shadow-2xs"
-                        title={`${Number(complaint.followers_count ?? complaint.upvotes_count ?? 1)} citizen(s) endorsed / raised this problem`}
-                      >
-                        <Users className="w-3.5 h-3.5 text-[#095c54]" />
-                        <span>{Number(complaint.followers_count ?? complaint.upvotes_count ?? 1)}</span>
-                      </span>
-                    </td>
-
-                    {/* Assigned Unit & Leader */}
-                    <td className="py-3.5 px-4">
-                      {complaint.temporary_team_leader_name ? (
-                        <div>
-                          <p className="text-xs font-extrabold text-[#095c54] flex items-center gap-1">
-                            <Crown className="w-3.5 h-3.5 text-amber-600 shrink-0" />
-                            <span>{complaint.temporary_team_leader_name}</span>
-                          </p>
-                          <p className="text-[10px] text-slate-500 font-mono">
-                            {complaint.assignment_id || 'Task Dispatched'}
-                          </p>
-                        </div>
-                      ) : (
-                        <span className="text-[11px] font-bold text-slate-400">Unassigned</span>
-                      )}
-                    </td>
-
-                    {/* Progress Status */}
-                    <td className="py-3.5 px-4">
-                      <span
-                        className={`text-[11px] font-extrabold px-2.5 py-1 rounded-full border ${
-                          complaint.progress_status.includes('Verified')
-                            ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
-                            : complaint.progress_status.includes('Reopened')
-                            ? 'bg-purple-50 text-purple-800 border-purple-300'
-                            : complaint.progress_status.includes('Overdue')
-                            ? 'bg-red-50 text-red-800 border-red-300 animate-pulse'
-                            : complaint.progress_status.includes('Evidence')
-                            ? 'bg-blue-50 text-blue-800 border-blue-300'
-                            : 'bg-amber-50 text-amber-800 border-amber-300'
-                        }`}
-                      >
-                        {complaint.progress_status}
-                      </span>
-                    </td>
-
-                    {/* Actions: 3 Distinct Buttons (View, Inspect, Track) */}
-                    <td className="py-3.5 px-4 text-right">
-                      <div className="flex items-center justify-end gap-1.5">
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            setViewingComplaintId(complaint.id);
-                          }}
-                          className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-[#095c54] border border-[#a7f3d0] text-xs font-extrabold transition flex items-center gap-1 shadow-2xs"
-                          title="View complaint image, description, map location, and approve or reject"
-                        >
-                          <Eye className="w-3.5 h-3.5" />
-                          <span>View</span>
-                        </button>
-
-                        <button
-                          disabled={!isTeamAssigned}
-                          onClick={e => {
-                            e.stopPropagation();
-                            if (!isTeamAssigned) return;
-                            setInspectingComplaintId(complaint.id);
-                          }}
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1 shadow-2xs ${
-                            isTeamAssigned
-                              ? 'bg-[#095c54] hover:bg-[#074741] text-white cursor-pointer'
-                              : 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-60'
-                          }`}
-                          title={isTeamAssigned ? "Open full dedicated inspection dossier with 5 tabs" : "Approve and assign team first to enable inspection"}
-                        >
-                          <ClipboardCheck className={`w-3.5 h-3.5 ${isTeamAssigned ? 'text-emerald-300' : 'text-slate-400'}`} />
-                          <span>Inspect</span>
-                        </button>
-
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            setTrackingComplaintId(prev => (prev === complaint.id ? null : complaint.id));
-                          }}
-                          className={`px-2.5 py-1.5 rounded-xl text-xs font-bold transition flex items-center gap-1 ${
-                            trackingComplaintId === complaint.id
-                              ? 'bg-[#095c54] text-white shadow-xs'
-                              : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
-                          }`}
-                          title="Toggle live status progression steps"
-                        >
-                          <Activity className="w-3.5 h-3.5" />
-                          <span>Track</span>
-                        </button>
-
-                        {(complaint.status === 'resolved' || complaint.status === 'closed') && (
-                          <button
-                            onClick={e => {
-                              e.stopPropagation();
-                              setReopeningComplaint(complaint);
-                              setReopenReason('');
-                            }}
-                            className="px-2.5 py-1.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 text-xs font-black transition flex items-center gap-1 shadow-2xs"
-                            title="Reopen Problem"
-                          >
-                            <RotateCcw className="w-3.5 h-3.5 text-purple-700" />
-                            <span>Reopen</span>
-                          </button>
-                        )}
-
-                        <button
-                          onClick={e => {
-                            e.stopPropagation();
-                            handleDeleteComplaint(complaint);
-                          }}
-                          disabled={deletingId === complaint.id}
-                          className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1 shadow-2xs disabled:opacity-50"
-                          title="Delete this complaint permanently"
-                        >
-                          {deletingId === complaint.id ? (
-                            <RefreshCw className="w-3.5 h-3.5 animate-spin" />
-                          ) : (
-                            <Trash2 className="w-3.5 h-3.5" />
-                          )}
-                          <span>Delete</span>
-                        </button>
-                      </div>
-                    </td>
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse">
+                <thead>
+                  <tr className="bg-slate-50/90 border-b border-[#e2e8f0] text-[10px] font-black uppercase text-slate-500 tracking-wider">
+                    <th className="py-3.5 px-4 whitespace-nowrap">Complaint &amp; Category</th>
+                    <th className="py-3.5 px-3.5 whitespace-nowrap">Location</th>
+                    <th className="py-3.5 px-3.5 whitespace-nowrap">Priority &amp; SLA</th>
+                    <th className="py-3.5 px-3 text-center whitespace-nowrap">Raised</th>
+                    <th className="py-3.5 px-3.5 whitespace-nowrap">Assigned Unit &amp; Lead</th>
+                    <th className="py-3.5 px-3.5 whitespace-nowrap">Progress Status</th>
+                    <th className="py-3.5 px-4 text-right whitespace-nowrap">Actions</th>
                   </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 text-xs font-medium">
+                  {displayedComplaints.map(complaint => {
+                    const isTeamAssigned = Boolean(
+                      complaint.assigned_team_name &&
+                      complaint.assigned_team_name !== 'Unassigned' &&
+                      !['submitted', 'under_review', 'pending', 'rejected'].includes(complaint.status)
+                    );
+                    const cleanAddress = formatCleanAddress(
+                      complaint.location?.landmark || complaint.location?.address || `Ward ${complaint.location?.ward_number || 3}, Navsari`
+                    );
+                    const progVis = getProgressBadgeVisual(complaint.progress_status);
+                    const shortTask = formatTaskCodeShort(complaint.assignment_id || complaint.current_task_code);
+
+                    return (
+                    <React.Fragment key={complaint.id}>
+                      <tr className="hover:bg-slate-50/75 transition group">
+                        {/* Complaint ID & Category */}
+                        <td className="py-3.5 px-4 align-middle min-w-[220px]">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="font-mono text-[11px] font-black text-[#095c54] bg-[#e6f4f1] px-2 py-0.5 rounded-md border border-[#cde6df] whitespace-nowrap">
+                              {complaint.complaint_number}
+                            </span>
+                            {complaint.reopen_count > 0 && (
+                              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-purple-100 text-purple-800 border border-purple-200 whitespace-nowrap">
+                                Reopened ×{complaint.reopen_count}
+                              </span>
+                            )}
+                            {complaint.reopen_request?.status === 'pending' && (
+                              <span className="text-[10px] font-black px-1.5 py-0.5 rounded-md bg-rose-100 text-rose-800 border border-rose-300 whitespace-nowrap">
+                                Reopen Request
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-[13px] font-extrabold text-[#0f2925] mt-1 truncate max-w-[240px]" title={complaint.category_name}>
+                            {complaint.category_name}
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-0.5 whitespace-nowrap">
+                            {new Date(complaint.submitted_at).toLocaleDateString('en-IN', {
+                              day: 'numeric',
+                              month: 'short'
+                            })} · {complaint.citizen_name || 'Anonymous Citizen'}
+                          </p>
+                        </td>
+
+                        {/* Location */}
+                        <td className="py-3.5 px-3.5 align-middle min-w-[165px] max-w-[210px]">
+                          <p className="text-xs font-bold text-slate-700 truncate" title={cleanAddress}>
+                            {cleanAddress}
+                          </p>
+                          <p className="text-[11px] text-slate-400 mt-0.5 whitespace-nowrap">
+                            Ward {complaint.location?.ward_number || 3} · Navsari
+                          </p>
+                        </td>
+
+                        {/* Priority & SLA */}
+                        <td className="py-3.5 px-3.5 align-middle whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center text-[10px] font-black px-2.5 py-0.5 rounded-full uppercase tracking-wider border ${
+                              complaint.priority === 'urgent'
+                                ? 'bg-red-50 text-red-800 border-red-200'
+                                : complaint.priority === 'high'
+                                ? 'bg-orange-50 text-orange-800 border-orange-200'
+                                : 'bg-slate-100 text-slate-700 border-slate-200'
+                            }`}
+                          >
+                            {complaint.priority}
+                          </span>
+                          <p className="text-[11px] text-slate-500 mt-1.5 flex items-center gap-1 whitespace-nowrap">
+                            <Clock className="w-3 h-3 text-slate-400 shrink-0" />
+                            <span>{complaint.days_pending}d pending</span>
+                          </p>
+                        </td>
+
+                        {/* Raise Count */}
+                        <td className="py-3.5 px-3 align-middle text-center whitespace-nowrap">
+                          <span
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-teal-50 text-[#095c54] border border-teal-200 text-xs font-black shadow-2xs"
+                            title={`${Number(complaint.followers_count ?? complaint.upvotes_count ?? 1)} citizen(s) endorsed / raised this problem`}
+                          >
+                            <Users className="w-3.5 h-3.5 text-[#095c54]" />
+                            <span>{Number(complaint.followers_count ?? complaint.upvotes_count ?? 1)}</span>
+                          </span>
+                        </td>
+
+                        {/* Assigned Unit & Leader */}
+                        <td className="py-3.5 px-3.5 align-middle min-w-[155px] max-w-[190px]">
+                          {complaint.temporary_team_leader_name || isTeamAssigned ? (
+                            <div className="space-y-1">
+                              <p
+                                className="text-xs font-extrabold text-[#095c54] flex items-center gap-1 truncate"
+                                title={complaint.temporary_team_leader_name || complaint.assigned_team_name}
+                              >
+                                <Crown className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                                <span className="truncate">
+                                  {complaint.temporary_team_leader_name || complaint.assigned_team_name}
+                                </span>
+                              </p>
+                              <div className="flex items-center gap-1.5 flex-wrap">
+                                {complaint.assigned_team_name && complaint.assigned_team_name !== 'Unassigned' && complaint.temporary_team_leader_name && (
+                                  <span className="text-[10px] font-bold text-slate-500 truncate max-w-[120px]" title={complaint.assigned_team_name}>
+                                    {complaint.assigned_team_name}
+                                  </span>
+                                )}
+                                <span
+                                  className="inline-flex items-center px-1.5 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 text-[10px] font-mono font-bold whitespace-nowrap"
+                                  title={complaint.assignment_id || complaint.current_task_code || 'Dispatched Task'}
+                                >
+                                  {shortTask}
+                                </span>
+                              </div>
+                            </div>
+                          ) : (
+                            <span className="inline-flex items-center px-2.5 py-0.5 rounded-full bg-slate-100 text-slate-500 text-[11px] font-bold whitespace-nowrap">
+                              Unassigned
+                            </span>
+                          )}
+                        </td>
+
+                        {/* Progress Status */}
+                        <td className="py-3.5 px-3.5 align-middle whitespace-nowrap">
+                          <span
+                            className={`inline-flex items-center gap-1.5 text-[11px] font-extrabold px-2.5 py-1 rounded-full border whitespace-nowrap ${progVis.cls}`}
+                            title={complaint.progress_status}
+                          >
+                            <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${progVis.dot}`} />
+                            <span>{progVis.label}</span>
+                          </span>
+                        </td>
+
+                        {/* Actions */}
+                        <td className="py-3.5 px-4 align-middle text-right whitespace-nowrap">
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            <button
+                              onClick={e => {
+                                e.stopPropagation();
+                                setViewingComplaintId(complaint.id);
+                              }}
+                              className="h-8 px-2.5 rounded-xl bg-white hover:bg-slate-100 text-[#095c54] border border-[#a7f3d0] text-[11px] font-extrabold transition inline-flex items-center gap-1 shadow-2xs"
+                              title="View complaint image, description, map location, and approve or reject"
+                            >
+                              <Eye className="w-3.5 h-3.5" />
+                              <span>View</span>
+                            </button>
+
+                            <button
+                              disabled={!isTeamAssigned}
+                              onClick={e => {
+                                e.stopPropagation();
+                                if (!isTeamAssigned) return;
+                                setInspectingComplaintId(complaint.id);
+                              }}
+                              className={`h-8 px-2.5 rounded-xl text-[11px] font-extrabold transition inline-flex items-center gap-1 shadow-2xs ${
+                                isTeamAssigned
+                                  ? 'bg-[#095c54] hover:bg-[#074741] text-white cursor-pointer'
+                                  : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
+                              }`}
+                              title={isTeamAssigned ? "Open full dedicated inspection dossier with 5 tabs" : "Approve and assign team first to enable inspection"}
+                            >
+                              <ClipboardCheck className={`w-3.5 h-3.5 ${isTeamAssigned ? 'text-emerald-300' : 'text-slate-400'}`} />
+                              <span>Inspect</span>
+                            </button>
+
+                            <button
+                              onClick={e => {
+                                e.stopPropagation();
+                                setTrackingComplaintId(prev => (prev === complaint.id ? null : complaint.id));
+                              }}
+                              className={`h-8 px-2.5 rounded-xl text-[11px] font-bold transition inline-flex items-center gap-1 ${
+                                trackingComplaintId === complaint.id
+                                  ? 'bg-[#095c54] text-white shadow-xs'
+                                  : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                              }`}
+                              title="Toggle live status progression steps"
+                            >
+                              <Activity className="w-3.5 h-3.5" />
+                              <span>Track</span>
+                            </button>
+
+                            {(complaint.status === 'resolved' || complaint.status === 'closed') && (
+                              <button
+                                onClick={e => {
+                                  e.stopPropagation();
+                                  setReopeningComplaint(complaint);
+                                  setReopenReason('');
+                                }}
+                                className="h-8 px-2.5 rounded-xl bg-purple-50 hover:bg-purple-100 text-purple-900 border border-purple-200 text-[11px] font-black transition inline-flex items-center gap-1 shadow-2xs"
+                                title="Reopen Problem"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5 text-purple-700" />
+                                <span>Reopen</span>
+                              </button>
+                            )}
+
+                            <button
+                              onClick={e => {
+                                e.stopPropagation();
+                                handleDeleteComplaint(complaint);
+                              }}
+                              disabled={deletingId === complaint.id}
+                              className="h-8 px-2.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition inline-flex items-center gap-1 shadow-2xs disabled:opacity-50"
+                              title="Delete this complaint permanently"
+                            >
+                              {deletingId === complaint.id ? (
+                                <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Trash2 className="w-3.5 h-3.5" />
+                              )}
+                              <span>Delete</span>
+                            </button>
+                          </div>
+                        </td>
+                      </tr>
 
                   {/* Inline Status Progression Stepper (No Modal) */}
                   {trackingComplaintId === complaint.id && (
@@ -730,6 +818,7 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
                 })}
               </tbody>
             </table>
+            </div>
           </div>
 
           {/* Mobile Cards View (Visible on mobile/tablet) */}
@@ -781,10 +870,10 @@ export const ComplaintCatalogue: React.FC<ComplaintCatalogueProps> = ({ initialF
                 </div>
 
                 <div>
-                  <h4 className="text-sm font-extrabold text-[#0f2925]">{complaint.title}</h4>
+                  <h4 className="text-sm font-extrabold text-[#0f2925]">{complaint.category_name || complaint.title}</h4>
                   <p className="text-xs text-slate-500 flex items-center gap-1 mt-1">
                     <MapPin className="w-3.5 h-3.5 text-slate-400 shrink-0" />
-                    <span className="truncate">{complaint.location?.landmark || complaint.location?.address}</span>
+                    <span className="truncate">{formatCleanAddress(complaint.location?.landmark || complaint.location?.address || '')}</span>
                   </p>
                 </div>
 

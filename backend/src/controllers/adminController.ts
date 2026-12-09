@@ -934,6 +934,17 @@ export class AdminController {
       store.adminBoundarySettings.ward_boundary_overrides[ward.id] = record.coordinates;
       store.adminBoundarySettings.last_updated = new Date().toISOString();
 
+      if (isDbConnected()) {
+        try {
+          await pool.query(
+            `UPDATE wards SET boundary_coordinates = $1 WHERE id = $2 OR ward_number = $3`,
+            [JSON.stringify(record.coordinates), ward.id, ward.ward_number]
+          );
+        } catch (err: any) {
+          console.error('[DB REPO ERROR - restoreBoundaryHistory]:', err.message);
+        }
+      }
+
       await DbRepository.recordBoundaryHistory({
         boundary_type: 'ward',
         ward_id: ward.id,
@@ -1773,7 +1784,9 @@ export class AdminController {
       const latestHistoryBoundary = (wardBoundaryHistory || []).find(
         (h: any) => Number(h.ward_number) === wardNumber && Array.isArray(h.coordinates) && h.coordinates.length >= 3
       );
-      const overrideBoundary = store.adminBoundarySettings?.ward_boundary_overrides?.[wardNumber];
+      const overrideBoundary =
+        store.adminBoundarySettings?.ward_boundary_overrides?.[ward.id] ||
+        store.adminBoundarySettings?.ward_boundary_overrides?.[wardNumber];
       const rawBoundaryCoords: [number, number][] =
         (latestHistoryBoundary?.coordinates as [number, number][]) ||
         overrideBoundary ||
@@ -1786,6 +1799,37 @@ export class AdminController {
         // Navsari lat ~20.8-21.1, lng ~72.8-73.1: detect order safely
         return a > 60 ? [b, a] : [a, b];
       });
+
+      const isPointOnOrInsideLeafletPolygon = (
+        lat: number,
+        lng: number,
+        polygon: [number, number][]
+      ): boolean => {
+        if (polygon.length < 3 || !Number.isFinite(lat) || !Number.isFinite(lng)) return false;
+        let inside = false;
+        const eps = 0.00018; // ~20m boundary tolerance so points directly on border count cleanly
+        for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+          const y1 = polygon[i][0];
+          const x1 = polygon[i][1];
+          const y2 = polygon[j][0];
+          const x2 = polygon[j][1];
+          // Point-to-segment distance check for points sitting right on the drawn boundary
+          const dx = x2 - x1;
+          const dy = y2 - y1;
+          const lenSq = dx * dx + dy * dy;
+          if (lenSq > 0) {
+            const t = Math.max(0, Math.min(1, ((lng - x1) * dx + (lat - y1) * dy) / lenSq));
+            const projLng = x1 + t * dx;
+            const projLat = y1 + t * dy;
+            if (Math.hypot(lat - projLat, lng - projLng) <= eps) {
+              return true;
+            }
+          }
+          const intersect = (y1 > lat) !== (y2 > lat) && lng < ((x2 - x1) * (lat - y1)) / (y2 - y1 + 1e-12) + x1;
+          if (intersect) inside = !inside;
+        }
+        return inside;
+      };
 
       const centroid: [number, number] =
         leafletPolygon.length > 0
@@ -1899,6 +1943,9 @@ export class AdminController {
           const rawLat = Number(c.location?.latitude ?? c.latitude);
           const rawLng = Number(c.location?.longitude ?? c.longitude);
           const hasValidCoords = Number.isFinite(rawLat) && Number.isFinite(rawLng) && rawLat !== 0 && rawLng !== 0;
+          const inBoundary = leafletPolygon.length >= 3
+            ? hasValidCoords && isPointOnOrInsideLeafletPolygon(rawLat, rawLng, leafletPolygon)
+            : hasValidCoords;
 
           return {
             id: c.id,
@@ -1925,9 +1972,10 @@ export class AdminController {
             citizen_phone: c.citizen_phone || null,
             address: c.location?.address || c.address || `Ward ${wardNumber}, Navsari`,
             landmark: c.location?.landmark || c.landmark || '',
-            latitude: hasValidCoords ? rawLat : centroid[0],
-            longitude: hasValidCoords ? rawLng : centroid[1],
+            latitude: hasValidCoords ? rawLat : null,
+            longitude: hasValidCoords ? rawLng : null,
             has_exact_coords: hasValidCoords,
+            in_boundary: inBoundary,
             image_url: c.image_url || null,
             resolved_image_url: c.resolved_image_url || null,
             followers_count: Number(c.followers_count || 0),
@@ -1971,13 +2019,13 @@ export class AdminController {
 
       const effectiveComplaints = Math.max(0, totalComplaints - rejectedComplaints);
       const resolutionRatePct =
-        effectiveComplaints > 0 ? Math.round((resolvedComplaints / effectiveComplaints) * 100) : 100;
+        effectiveComplaints > 0 ? Math.round((resolvedComplaints / effectiveComplaints) * 100) : 0;
       const slaCompliancePct =
         effectiveComplaints > 0
           ? Math.max(0, Math.round(((effectiveComplaints - totalSlaBreaches) / effectiveComplaints) * 100))
-          : 100;
+          : 0;
 
-      // Dynamic Geospatial Hotspots Clustering for this ward
+      // Dynamic Geospatial Hotspots Clustering strictly for coordinates inside/on this ward boundary
       interface ClusterAcc {
         centerLat: number;
         centerLng: number;
@@ -1986,10 +2034,12 @@ export class AdminController {
         items: typeof enrichedComplaints;
       }
       const hotspotClusters: ClusterAcc[] = [];
-      for (const comp of enrichedComplaints) {
+      for (const comp of enrichedComplaints.filter(c => c.in_boundary && c.latitude !== null && c.longitude !== null)) {
+        const compLat = Number(comp.latitude);
+        const compLng = Number(comp.longitude);
         const loc = comp.landmark || comp.address || `Ward ${wardNumber}`;
         const matched = hotspotClusters.find(cl => {
-          const dist = Math.hypot(cl.centerLat - comp.latitude, cl.centerLng - comp.longitude);
+          const dist = Math.hypot(cl.centerLat - compLat, cl.centerLng - compLng);
           const sameLoc =
             cl.locality.toLowerCase().includes(loc.toLowerCase()) ||
             loc.toLowerCase().includes(cl.locality.toLowerCase());
@@ -1997,12 +2047,12 @@ export class AdminController {
         });
         if (matched) {
           matched.items.push(comp);
-          matched.centerLat = (matched.centerLat + comp.latitude) / 2;
-          matched.centerLng = (matched.centerLng + comp.longitude) / 2;
+          matched.centerLat = (matched.centerLat + compLat) / 2;
+          matched.centerLng = (matched.centerLng + compLng) / 2;
         } else {
           hotspotClusters.push({
-            centerLat: comp.latitude,
-            centerLng: comp.longitude,
+            centerLat: compLat,
+            centerLng: compLng,
             locality: loc,
             address: comp.address,
             items: [comp]
@@ -2198,7 +2248,7 @@ export class AdminController {
           };
         });
 
-      // Workforce & Civic Operations
+      // Workforce & Civic Operations (with store fallbacks so PG hiccups never hide real teams/communities)
       const workers =
         dbWorkers.length > 0
           ? dbWorkers
@@ -2208,27 +2258,105 @@ export class AdminController {
       const availableWorkers = workers.filter(
         (w: any) => String(w.availability_status || 'available').toLowerCase() === 'available'
       ).length;
-      const completedDrives = (dbDrives || []).filter(
+
+      const workerById = new Map<string, any>();
+      for (const w of workers) {
+        if (w.id) workerById.set(String(w.id), w);
+      }
+
+      const rawWardTeams =
+        (dbTeams || []).length > 0
+          ? dbTeams
+          : (store.teams || []).filter(
+              (t: any) => t.ward_id === ward.id || Number(t.ward_number) === wardNumber
+            );
+
+      const enrichedTeams = rawWardTeams.map((tm: any) => {
+        const rawIds = Array.isArray(tm.worker_ids)
+          ? tm.worker_ids
+          : Array.isArray(tm.member_ids)
+          ? tm.member_ids
+          : [];
+        const uniqueMemberIds: string[] = Array.from(
+          new Set<string>(rawIds.map((x: any) => String(x)).filter(Boolean))
+        );
+        const leaderWorker = tm.temporary_leader_id
+          ? workerById.get(String(tm.temporary_leader_id))
+          : uniqueMemberIds.length > 0
+          ? workerById.get(uniqueMemberIds[0])
+          : null;
+        const resolvedLeaderName =
+          tm.leader_name ||
+          tm.temporary_leader_name ||
+          leaderWorker?.full_name ||
+          leaderWorker?.name ||
+          null;
+        const assignedCats = enrichedComplaints
+          .filter(c => String(c.assigned_team_name || '').toLowerCase() === String(tm.team_name || tm.name || '').toLowerCase())
+          .map(c => c.category_name)
+          .filter(Boolean);
+        const resolvedSpec =
+          tm.specialization ||
+          tm.work_type ||
+          (assignedCats.length > 0 ? Array.from(new Set(assignedCats)).slice(0, 2).join(', ') : 'Assigned Field Squad');
+
+        return {
+          ...tm,
+          team_name: tm.team_name || tm.name,
+          specialization: resolvedSpec,
+          leader_name: resolvedLeaderName,
+          member_ids: uniqueMemberIds,
+          member_count: uniqueMemberIds.length > 0 ? uniqueMemberIds.length : Number(tm.members_count || tm.member_count || 0)
+        };
+      });
+
+      const resolvedCommunities =
+        (dbCommunities || []).length > 0
+          ? dbCommunities
+          : (store.communities || []).filter(
+              (c: any) => Number(c.ward_number) === wardNumber || c.ward_id === ward.id
+            );
+      const resolvedDrives =
+        (dbDrives || []).length > 0
+          ? dbDrives
+          : [...(store.communityActivities || []), ...(store.drives || [])].filter(
+              (d: any) => Number(d.ward_number) === wardNumber || d.ward_id === ward.id
+            );
+      const resolvedCommunityProblems =
+        (dbCommunityProblems || []).length > 0
+          ? dbCommunityProblems
+          : (store.communityProblems || []).filter(
+              (p: any) => Number(p.ward_number) === wardNumber || p.ward_id === ward.id
+            );
+
+      const completedDrives = resolvedDrives.filter(
         (d: any) =>
           String(d.event_status || d.status || '').toLowerCase() === 'completed' ||
           String(d.evidence_status || '').toLowerCase() === 'verified_complete'
       ).length;
-      const openCommunityProblems = (dbCommunityProblems || []).filter(
+      const openCommunityProblems = resolvedCommunityProblems.filter(
         (p: any) => !['completed', 'resolved', 'closed'].includes(String(p.status || '').toLowerCase())
       ).length;
+      const resolvedCommunityProblemsCount = Math.max(0, resolvedCommunityProblems.length - openCommunityProblems);
 
-      // Dynamic Cleanliness Score Formula (100% real data, zero hardcoded static values)
+      // Dynamic Cleanliness Score Formula (100% real data, zero hardcoded static bases or fallbacks)
       // 0.40 * Resolution Rate + 0.25 * SLA Compliance + 0.20 * Hotspot/Reopen Control + 0.15 * Civic Participation
       const highRiskHotspots = dynamicHotspots.filter(h => h.frequency_level === 'high').length;
+      const mediumRiskHotspots = dynamicHotspots.filter(h => h.frequency_level === 'medium').length;
       const reopenPenalty =
         effectiveComplaints > 0 ? Math.min(40, Math.round((reopenedComplaints / effectiveComplaints) * 100)) : 0;
-      const hotspotControlScore = Math.max(20, 100 - highRiskHotspots * 12 - reopenPenalty);
+      const hotspotControlScore =
+        effectiveComplaints === 0
+          ? 0
+          : Math.max(0, 100 - highRiskHotspots * 15 - mediumRiskHotspots * 6 - reopenPenalty);
       const participationScore = Math.min(
         100,
-        50 + (dbCommunities || []).length * 10 + completedDrives * 15 + Math.max(0, (dbCommunityProblems || []).length - openCommunityProblems) * 10
+        resolvedCommunities.length * 20 + completedDrives * 25 + resolvedCommunityProblemsCount * 15
       );
-      const dynamicCleanlinessScore = totalComplaints === 0
-        ? 100.0
+      const hasAnyWardActivity =
+        totalComplaints > 0 || resolvedCommunities.length > 0 || resolvedDrives.length > 0 || resolvedCommunityProblems.length > 0;
+      const dynamicCleanlinessScore = !hasAnyWardActivity
+        ? 0.0
         : Number(
             Math.min(
               100,
@@ -2241,18 +2369,19 @@ export class AdminController {
               )
             ).toFixed(1)
           );
-      const cleanlinessGrade =
-        dynamicCleanlinessScore >= 90
-          ? 'A+'
-          : dynamicCleanlinessScore >= 80
-          ? 'A'
-          : dynamicCleanlinessScore >= 70
-          ? 'B+'
-          : dynamicCleanlinessScore >= 60
-          ? 'B'
-          : dynamicCleanlinessScore >= 50
-          ? 'C'
-          : 'D';
+      const cleanlinessGrade = !hasAnyWardActivity
+        ? 'N/A'
+        : dynamicCleanlinessScore >= 90
+        ? 'A+'
+        : dynamicCleanlinessScore >= 80
+        ? 'A'
+        : dynamicCleanlinessScore >= 70
+        ? 'B+'
+        : dynamicCleanlinessScore >= 60
+        ? 'B'
+        : dynamicCleanlinessScore >= 50
+        ? 'C'
+        : 'D';
 
       // Dynamic AI Executive Insights strictly computed from this ward's real metrics
       const executiveInsights: Array<{
@@ -2271,17 +2400,17 @@ export class AdminController {
         });
       } else if (totalComplaints === 0) {
         executiveInsights.push({
-          type: 'positive',
-          title: 'Pristine Cleanliness Record',
-          detail: `Ward ${wardNumber} currently has 0 civic complaints filed. The ward is maintained in pristine condition with 100% cleanliness score.`,
-          metric: '100% Clean'
+          type: 'info',
+          title: 'No Citizen Complaints Recorded Yet',
+          detail: `Ward ${wardNumber} currently has 0 civic complaints filed in the system. Cleanliness metrics update live as citizen reports, drives, or field tasks are logged.`,
+          metric: '0 Reports'
         });
       } else {
         executiveInsights.push({
           type: 'positive',
           title: 'Zero Active SLA Breaches',
           detail: `All ${effectiveComplaints} recorded civic complaints in Ward ${wardNumber} are operating within configured approval and field work SLA deadlines.`,
-          metric: '100% On-Time'
+          metric: `${slaCompliancePct}% On-Time`
         });
       }
 
@@ -2310,7 +2439,7 @@ export class AdminController {
         executiveInsights.push({
           type: loadRatio > 2 ? 'warning' : 'positive',
           title: 'Field Workforce Capacity Balance',
-          detail: `${workers.length} assigned field worker${workers.length === 1 ? '' : 's'} (${availableWorkers} currently available) across ${(dbTeams || []).length} team${(dbTeams || []).length === 1 ? '' : 's'} handling ${activeComplaints} open task${activeComplaints === 1 ? '' : 's'} (~${loadRatio} open complaints per worker).`,
+          detail: `${workers.length} assigned field worker${workers.length === 1 ? '' : 's'} (${availableWorkers} currently available) across ${enrichedTeams.length} team${enrichedTeams.length === 1 ? '' : 's'} handling ${activeComplaints} open task${activeComplaints === 1 ? '' : 's'} (~${loadRatio} open complaints per worker).`,
           metric: `${workers.length} Staff`
         });
       } else if (activeComplaints > 0) {
@@ -2367,30 +2496,32 @@ export class AdminController {
             high_risk_hotspots: highRiskHotspots,
             total_workers: workers.length,
             available_workers: availableWorkers,
-            total_teams: (dbTeams || []).length,
-            total_communities: (dbCommunities || []).length,
-            total_drives: (dbDrives || []).length,
+            total_teams: enrichedTeams.length,
+            total_communities: resolvedCommunities.length,
+            total_drives: resolvedDrives.length,
             completed_drives: completedDrives,
-            total_community_problems: (dbCommunityProblems || []).length,
+            total_community_problems: resolvedCommunityProblems.length,
             open_community_problems: openCommunityProblems
           },
           map_data: {
             ward_boundary: leafletPolygon,
             centroid,
             hotspots: dynamicHotspots,
-            complaint_markers: enrichedComplaints.map(c => ({
-              id: c.id,
-              complaint_number: c.complaint_number,
-              category_name: c.category_name,
-              status: c.status,
-              is_urgent: c.is_urgent,
-              sla_breached: c.sla_breached,
-              latitude: c.latitude,
-              longitude: c.longitude,
-              address: c.address,
-              landmark: c.landmark,
-              submitted_at: c.submitted_at
-            }))
+            complaint_markers: enrichedComplaints
+              .filter(c => c.in_boundary && c.latitude !== null && c.longitude !== null)
+              .map(c => ({
+                id: c.id,
+                complaint_number: c.complaint_number,
+                category_name: c.category_name,
+                status: c.status,
+                is_urgent: c.is_urgent,
+                sla_breached: c.sla_breached,
+                latitude: c.latitude,
+                longitude: c.longitude,
+                address: c.address,
+                landmark: c.landmark,
+                submitted_at: c.submitted_at
+              }))
           },
           category_breakdown: categoryBreakdown,
           status_breakdown: statusBreakdown,
@@ -2405,10 +2536,10 @@ export class AdminController {
           operations: {
             sla_breaches: wardBreaches,
             workers,
-            teams: dbTeams || [],
-            communities: dbCommunities || [],
-            drives: dbDrives || [],
-            community_problems: dbCommunityProblems || []
+            teams: enrichedTeams,
+            communities: resolvedCommunities,
+            drives: resolvedDrives,
+            community_problems: resolvedCommunityProblems
           }
         }
       });

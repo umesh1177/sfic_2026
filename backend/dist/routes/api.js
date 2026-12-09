@@ -95,6 +95,8 @@ exports.apiRouter.get('/rewards/leaderboard', communityController_js_1.Community
 // Community Recognition Posts (LinkedIn-Style Wall)
 exports.apiRouter.get('/community/recognition-posts', softAuthenticate, communityController_js_1.CommunityController.getRecognitionPosts);
 exports.apiRouter.post('/community/recognition-posts', auth_js_1.authenticate, communityController_js_1.CommunityController.createRecognitionPost);
+exports.apiRouter.put('/community/recognition-posts/:id', softAuthenticate, communityController_js_1.CommunityController.updateRecognitionPost);
+exports.apiRouter.delete('/community/recognition-posts/:id', softAuthenticate, communityController_js_1.CommunityController.deleteRecognitionPost);
 exports.apiRouter.post('/community/recognition-posts/:id/like', auth_js_1.authenticate, communityController_js_1.CommunityController.togglePostLike);
 exports.apiRouter.post('/community/recognition-posts/:id/comments', auth_js_1.authenticate, communityController_js_1.CommunityController.addPostComment);
 // 8. Notifications & PWA Web Push
@@ -202,6 +204,8 @@ exports.apiRouter.post('/ward/complaints/:id/publish-community', softAuthenticat
 exports.apiRouter.post('/ward/complaints/:id/geofence-override', softAuthenticate, wardOfficerController_js_1.WardOfficerController.toggleGeofenceOverride);
 exports.apiRouter.get('/ward/complaints/:id/suggested-teams', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getSuggestedTeamsForComplaint);
 exports.apiRouter.get('/ward/citizen-feedback', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getCitizenFeedbackList);
+exports.apiRouter.put('/ward/citizen-feedback/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.updateCitizenFeedback);
+exports.apiRouter.delete('/ward/citizen-feedback/:id', softAuthenticate, wardOfficerController_js_1.WardOfficerController.deleteCitizenFeedback);
 exports.apiRouter.get('/ward/hotspots', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getHotspots);
 exports.apiRouter.get('/ward/assignments', softAuthenticate, wardOfficerController_js_1.WardOfficerController.getAssignments);
 exports.apiRouter.post('/ward/assignments', softAuthenticate, wardOfficerController_js_1.WardOfficerController.createAssignment);

@@ -1196,6 +1196,79 @@ export class DbRepository {
     return resolvedWithFeedback;
   }
 
+  public static async updateCitizenFeedback(
+    id: string,
+    updates: {
+      rating?: number;
+      feedback_text?: string;
+      resolution_satisfactory?: boolean;
+    }
+  ): Promise<any | null> {
+    let updatedRow: any = null;
+    if (isDbConnected()) {
+      try {
+        const res = await pool.query(
+          `UPDATE complaint_feedback
+           SET
+             rating = COALESCE($2, rating),
+             feedback_text = COALESCE($3, feedback_text),
+             resolution_satisfactory = COALESCE($4, resolution_satisfactory)
+           WHERE id = $1
+           RETURNING *`,
+          [
+            id,
+            updates.rating !== undefined ? Number(updates.rating) : null,
+            updates.feedback_text !== undefined ? String(updates.feedback_text) : null,
+            updates.resolution_satisfactory !== undefined ? Boolean(updates.resolution_satisfactory) : null
+          ]
+        );
+        if (res.rows && res.rows[0]) {
+          updatedRow = res.rows[0];
+        }
+      } catch (err: any) {
+        console.error('[DB REPO ERROR - updateCitizenFeedback]:', err.message);
+      }
+    }
+
+    for (const c of store.complaints || []) {
+      const compAny = c as any;
+      if (compAny.feedback && (compAny.feedback.id === id || `fb-${compAny.id}` === id)) {
+        if (updates.rating !== undefined) compAny.feedback.rating = Number(updates.rating);
+        if (updates.feedback_text !== undefined) compAny.feedback.feedback_text = String(updates.feedback_text);
+        if (updates.resolution_satisfactory !== undefined) {
+          compAny.feedback.resolution_satisfactory = Boolean(updates.resolution_satisfactory);
+        }
+        if (!updatedRow) updatedRow = { ...compAny.feedback, complaint_id: compAny.id };
+      }
+    }
+
+    return updatedRow;
+  }
+
+  public static async deleteCitizenFeedback(id: string): Promise<boolean> {
+    let deleted = false;
+    if (isDbConnected()) {
+      try {
+        const res = await pool.query('DELETE FROM complaint_feedback WHERE id = $1 RETURNING id', [id]);
+        if (res.rows && res.rows.length > 0) {
+          deleted = true;
+        }
+      } catch (err: any) {
+        console.error('[DB REPO ERROR - deleteCitizenFeedback]:', err.message);
+      }
+    }
+
+    for (const c of store.complaints || []) {
+      const compAny = c as any;
+      if (compAny.feedback && (compAny.feedback.id === id || `fb-${compAny.id}` === id)) {
+        delete compAny.feedback;
+        deleted = true;
+      }
+    }
+
+    return deleted;
+  }
+
   public static async toggleFollow(complaintId: string, citizenId: string): Promise<{ is_following: boolean; followers_count: number }> {
     if (isDbConnected()) {
       try {
@@ -2129,6 +2202,139 @@ export class DbRepository {
     if (!store.recognitionPosts) store.recognitionPosts = [];
     store.recognitionPosts.unshift(newPost);
     return newPost;
+  }
+
+  public static async updateRecognitionPost(
+    postId: string,
+    updates: {
+      title?: string;
+      description?: string;
+      hero_role?: string;
+      badge_title?: string;
+      achievement_stats?: string;
+      image_url?: string;
+      before_image_url?: string;
+      after_image_url?: string;
+      after_photos?: string[];
+      before_photos?: string[];
+    }
+  ): Promise<CommunityRecognitionPost | null> {
+    let updated: any = null;
+    if (isDbConnected()) {
+      try {
+        const afterPhotosJson = updates.after_photos ? JSON.stringify(updates.after_photos) : null;
+        const beforePhotosJson = updates.before_photos ? JSON.stringify(updates.before_photos) : null;
+        const res = await pool.query(
+          `UPDATE community_recognition_posts
+           SET
+             title = COALESCE($2, title),
+             description = COALESCE($3, description),
+             hero_role = COALESCE($4, hero_role),
+             badge_title = COALESCE($5, badge_title),
+             achievement_stats = COALESCE($6, achievement_stats),
+             image_url = COALESCE($7, image_url),
+             before_image_url = COALESCE($8, before_image_url),
+             after_image_url = COALESCE($9, after_image_url),
+             after_photos = COALESCE($10, after_photos),
+             before_photos = COALESCE($11, before_photos)
+           WHERE id = $1
+           RETURNING *`,
+          [
+            postId,
+            updates.title ?? null,
+            updates.description ?? null,
+            updates.hero_role ?? null,
+            updates.badge_title ?? null,
+            updates.achievement_stats ?? null,
+            updates.image_url ?? null,
+            updates.before_image_url ?? null,
+            updates.after_image_url ?? null,
+            afterPhotosJson,
+            beforePhotosJson
+          ]
+        ).catch(async () => {
+          return pool.query(
+            `UPDATE community_recognition_posts
+             SET
+               title = COALESCE($2, title),
+               description = COALESCE($3, description),
+               hero_role = COALESCE($4, hero_role),
+               badge_title = COALESCE($5, badge_title),
+               achievement_stats = COALESCE($6, achievement_stats),
+               image_url = COALESCE($7, image_url),
+               before_image_url = COALESCE($8, before_image_url),
+               after_image_url = COALESCE($9, after_image_url),
+               after_photos = COALESCE($10, after_photos)
+             WHERE id = $1
+             RETURNING *`,
+            [
+              postId,
+              updates.title ?? null,
+              updates.description ?? null,
+              updates.hero_role ?? null,
+              updates.badge_title ?? null,
+              updates.achievement_stats ?? null,
+              updates.image_url ?? null,
+              updates.before_image_url ?? null,
+              updates.after_image_url ?? null,
+              afterPhotosJson
+            ]
+          );
+        });
+        if (res.rows && res.rows[0]) {
+          updated = res.rows[0];
+        }
+      } catch (err: any) {
+        console.error('[DB REPO ERROR - updateRecognitionPost]:', err.message);
+      }
+    }
+
+    const idx = (store.recognitionPosts || []).findIndex((p: any) => p.id === postId);
+    if (idx !== -1) {
+      const existing: any = store.recognitionPosts[idx];
+      const merged = {
+        ...existing,
+        ...(updated || {}),
+        ...(updates.title !== undefined ? { title: updates.title } : {}),
+        ...(updates.description !== undefined ? { description: updates.description } : {}),
+        ...(updates.hero_role !== undefined ? { hero_role: updates.hero_role } : {}),
+        ...(updates.badge_title !== undefined ? { badge_title: updates.badge_title } : {}),
+        ...(updates.achievement_stats !== undefined ? { achievement_stats: updates.achievement_stats } : {}),
+        ...(updates.image_url !== undefined ? { image_url: updates.image_url } : {}),
+        ...(updates.before_image_url !== undefined ? { before_image_url: updates.before_image_url } : {}),
+        ...(updates.after_image_url !== undefined ? { after_image_url: updates.after_image_url } : {}),
+        ...(updates.after_photos !== undefined ? { after_photos: updates.after_photos } : {}),
+        ...(updates.before_photos !== undefined ? { before_photos: updates.before_photos } : {})
+      };
+      store.recognitionPosts[idx] = merged;
+      return merged;
+    }
+
+    return updated;
+  }
+
+  public static async deleteRecognitionPost(postId: string): Promise<boolean> {
+    let deleted = false;
+    if (isDbConnected()) {
+      try {
+        await pool.query('DELETE FROM recognition_post_comments WHERE post_id = $1', [postId]).catch(() => {});
+        await pool.query('DELETE FROM recognition_post_likes WHERE post_id = $1', [postId]).catch(() => {});
+        const res = await pool.query('DELETE FROM community_recognition_posts WHERE id = $1 RETURNING id', [postId]);
+        if (res.rows && res.rows.length > 0) {
+          deleted = true;
+        }
+      } catch (err: any) {
+        console.error('[DB REPO ERROR - deleteRecognitionPost]:', err.message);
+      }
+    }
+
+    const prevLen = (store.recognitionPosts || []).length;
+    if (store.recognitionPosts) {
+      store.recognitionPosts = store.recognitionPosts.filter((p: any) => p.id !== postId);
+      if (store.recognitionPosts.length < prevLen) deleted = true;
+    }
+
+    return deleted;
   }
 
   // =========================================================================

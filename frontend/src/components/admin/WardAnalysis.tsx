@@ -53,6 +53,11 @@ import { ComplaintsTrendView } from '../ward/ComplaintsTrendView.js';
 import { ChronicHotspotsMapView } from '../ward/ChronicHotspotsMapView.js';
 import { SeasonalPredictionView } from '../ward/SeasonalPredictionView.js';
 import { WardWiseSeasonalResult } from '../../types/index.js';
+import {
+  isPointOnOrInsidePolygon,
+  getWardLandmarks,
+  createGeographicLandmarkIcon
+} from '../../config/wardLandmarks.js';
 
 interface WardAnalysisProps {
   lang: Language;
@@ -334,7 +339,7 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
     fetchWardAnalysis(selectedWardNumber);
   }, [selectedWardNumber]);
 
-  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'drives', 'problems', 'analytics'], () => {
+  useRealtimeRefresh(['complaints', 'assignments', 'workers', 'teams', 'drives', 'problems', 'analytics', 'admin'], () => {
     fetchWardAnalysis(selectedWardNumber);
     fetchWardWiseSeasonal(adminLeadDays);
   });
@@ -369,8 +374,16 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
   const statusBreakdown: any[] = analysis?.status_breakdown || [];
   const monthlyTrend: any[] = analysis?.monthly_trend || [];
 
+  const wardBoundaryPoly: [number, number][] = analysis?.map_data?.ward_boundary || [];
+
   const filteredHotspots = useMemo(() => {
     return allHotspots.filter(h => {
+      const hLat = Number(h.latitude);
+      const hLng = Number(h.longitude);
+      if (!Number.isFinite(hLat) || !Number.isFinite(hLng)) return false;
+      if (wardBoundaryPoly.length >= 3 && !isPointOnOrInsidePolygon(hLat, hLng, wardBoundaryPoly)) {
+        return false;
+      }
       if (mapSeverityFilter !== 'all' && h.frequency_level !== mapSeverityFilter) return false;
       if (
         mapCategoryFilter !== 'all' &&
@@ -380,10 +393,16 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
       }
       return true;
     });
-  }, [allHotspots, mapSeverityFilter, mapCategoryFilter]);
+  }, [allHotspots, mapSeverityFilter, mapCategoryFilter, wardBoundaryPoly]);
 
   const filteredMapMarkers = useMemo(() => {
     return allComplaintMarkers.filter(m => {
+      const mLat = Number(m.latitude);
+      const mLng = Number(m.longitude);
+      if (!Number.isFinite(mLat) || !Number.isFinite(mLng)) return false;
+      if (wardBoundaryPoly.length >= 3 && !isPointOnOrInsidePolygon(mLat, mLng, wardBoundaryPoly)) {
+        return false;
+      }
       if (
         mapCategoryFilter !== 'all' &&
         String(m.category_name || '').toLowerCase() !== mapCategoryFilter.toLowerCase()
@@ -392,7 +411,7 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
       }
       return true;
     });
-  }, [allComplaintMarkers, mapCategoryFilter]);
+  }, [allComplaintMarkers, mapCategoryFilter, wardBoundaryPoly]);
 
   const filteredComplaints = useMemo(() => {
     const q = problemSearch.trim().toLowerCase();
@@ -1318,6 +1337,16 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
                           }}
                         />
                       )}
+
+                      {getWardLandmarks(selectedWardNumber, wardBoundaryPoly).map((lm, lmIdx) => (
+                        <Marker
+                          key={`wa-lm-${selectedWardNumber}-${lmIdx}`}
+                          position={[lm.lat, lm.lng]}
+                          icon={createGeographicLandmarkIcon(lm)}
+                          interactive={false}
+                          zIndexOffset={100}
+                        />
+                      ))}
 
                       {/* Dynamic Hotspot Circles & Markers */}
                       {(mapLayer === 'both' || mapLayer === 'hotspots') &&
@@ -2323,12 +2352,12 @@ export const WardAnalysis: React.FC<WardAnalysisProps> = ({
                               {tm.team_name || tm.name}
                             </div>
                             <div className="text-[11px] font-semibold text-slate-500">
-                              {tm.specialization || 'General Sanitation'}
-                              {tm.leader_name ? ` · Lead: ${tm.leader_name}` : ''}
+                              {tm.specialization || tm.work_type || 'Assigned Field Squad'}
+                              {tm.leader_name || tm.temporary_leader_name ? ` · Lead: ${tm.leader_name || tm.temporary_leader_name}` : ''}
                             </div>
                           </div>
                           <span className="px-2.5 py-1 rounded-xl bg-teal-50 text-[#095c54] text-[11px] font-black shrink-0">
-                            {Array.isArray(tm.member_ids) ? tm.member_ids.length : tm.members_count || 0} Members
+                            {tm.member_count ?? (Array.isArray(tm.worker_ids) ? tm.worker_ids.length : Array.isArray(tm.member_ids) ? tm.member_ids.length : tm.members_count || 0)} Members
                           </span>
                         </div>
                       ))}

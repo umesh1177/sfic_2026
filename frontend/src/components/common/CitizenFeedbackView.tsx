@@ -19,7 +19,10 @@ import {
   X,
   Camera,
   Layers,
-  Award
+  Award,
+  Pencil,
+  Trash2,
+  Save
 } from 'lucide-react';
 import { api } from '../../services/api.js';
 import { useRealtimeRefresh } from '../../services/realtime.js';
@@ -54,12 +57,14 @@ interface CitizenFeedbackItem {
 interface CitizenFeedbackViewProps {
   lang: Language;
   wardNumber?: number;
+  canManageFeedback?: boolean;
   onNavigateComplaint?: (complaintId: string) => void;
 }
 
 export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
   lang,
   wardNumber,
+  canManageFeedback = false,
   onNavigateComplaint
 }) => {
   const t = translations[lang] || {};
@@ -80,6 +85,93 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
   // Complaint Details Modal
   const [inspectedFeedback, setInspectedFeedback] = useState<CitizenFeedbackItem | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; title: string } | null>(null);
+
+  // Edit / Delete Management (Ward Officer)
+  const [editingFeedback, setEditingFeedback] = useState<CitizenFeedbackItem | null>(null);
+  const [editRating, setEditRating] = useState<number>(5);
+  const [editSatisfactory, setEditSatisfactory] = useState<boolean>(true);
+  const [editFeedbackText, setEditFeedbackText] = useState<string>('');
+  const [savingFeedbackEdit, setSavingFeedbackEdit] = useState<boolean>(false);
+  const [deletingFeedbackId, setDeletingFeedbackId] = useState<string | null>(null);
+  const [actionToast, setActionToast] = useState<string | null>(null);
+
+  const triggerToast = (msg: string) => {
+    setActionToast(msg);
+    setTimeout(() => setActionToast(null), 3000);
+  };
+
+  const handleOpenEditFeedback = (item: CitizenFeedbackItem) => {
+    setEditingFeedback(item);
+    setEditRating(Number(item.rating) || 5);
+    setEditSatisfactory(item.resolution_satisfactory !== false && (Number(item.rating) || 5) >= 3);
+    setEditFeedbackText(item.feedback_text || '');
+  };
+
+  const handleSaveEditFeedback = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!editingFeedback) return;
+    setSavingFeedbackEdit(true);
+    try {
+      const res = await api.updateCitizenFeedback(editingFeedback.id, {
+        rating: editRating,
+        feedback_text: editFeedbackText.trim(),
+        resolution_satisfactory: editSatisfactory
+      });
+      if (res.success) {
+        setFeedbacks(prev =>
+          prev.map(f =>
+            f.id === editingFeedback.id
+              ? {
+                  ...f,
+                  rating: editRating,
+                  feedback_text: editFeedbackText.trim(),
+                  resolution_satisfactory: editSatisfactory
+                }
+              : f
+          )
+        );
+        if (inspectedFeedback?.id === editingFeedback.id) {
+          setInspectedFeedback(prev =>
+            prev
+              ? {
+                  ...prev,
+                  rating: editRating,
+                  feedback_text: editFeedbackText.trim(),
+                  resolution_satisfactory: editSatisfactory
+                }
+              : null
+          );
+        }
+        setEditingFeedback(null);
+        triggerToast('Citizen feedback updated successfully.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to update feedback.');
+    } finally {
+      setSavingFeedbackEdit(false);
+    }
+  };
+
+  const handleDeleteFeedback = async (item: CitizenFeedbackItem) => {
+    if (!window.confirm(`Delete review by ${item.citizen_name} for ${item.complaint_number} permanently?`)) {
+      return;
+    }
+    setDeletingFeedbackId(item.id);
+    try {
+      const res = await api.deleteCitizenFeedback(item.id);
+      if (res.success) {
+        setFeedbacks(prev => prev.filter(f => f.id !== item.id));
+        if (inspectedFeedback?.id === item.id) {
+          setInspectedFeedback(null);
+        }
+        triggerToast('Citizen feedback review deleted permanently.');
+      }
+    } catch (err: any) {
+      setError(err?.message || 'Failed to delete feedback.');
+    } finally {
+      setDeletingFeedbackId(null);
+    }
+  };
 
   const fetchFeedbackList = async () => {
     setLoading(true);
@@ -535,18 +627,47 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
                   </div>
 
                   {/* Card Footer Actions */}
-                  <div className="p-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between">
+                  <div className="p-3.5 bg-slate-50/80 border-t border-slate-100 flex items-center justify-between gap-2 flex-wrap">
                     <span className="text-[10px] text-slate-500 font-medium">
                       Status: <strong className="text-emerald-700 font-bold uppercase">{item.complaint_status}</strong>
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setInspectedFeedback(item)}
-                      className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-[#095c54] border border-slate-200 text-xs font-bold transition flex items-center gap-1 shadow-2xs"
-                    >
-                      <span>View Details</span>
-                      <ExternalLink className="w-3 h-3 text-[#095c54]" />
-                    </button>
+                    <div className="flex items-center gap-1.5">
+                      {canManageFeedback && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => handleOpenEditFeedback(item)}
+                            className="px-2.5 py-1.5 rounded-xl bg-white hover:bg-teal-50 text-[#095c54] border border-teal-200 text-xs font-bold transition flex items-center gap-1 shadow-2xs"
+                            title="Edit review"
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            <span>Edit</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={deletingFeedbackId === item.id}
+                            onClick={() => handleDeleteFeedback(item)}
+                            className="px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1 shadow-2xs disabled:opacity-50"
+                            title="Delete review"
+                          >
+                            {deletingFeedbackId === item.id ? (
+                              <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                            ) : (
+                              <Trash2 className="w-3.5 h-3.5" />
+                            )}
+                            <span>Delete</span>
+                          </button>
+                        </>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setInspectedFeedback(item)}
+                        className="px-3 py-1.5 rounded-xl bg-white hover:bg-slate-100 text-[#095c54] border border-slate-200 text-xs font-bold transition flex items-center gap-1 shadow-2xs"
+                      >
+                        <span>View Details</span>
+                        <ExternalLink className="w-3 h-3 text-[#095c54]" />
+                      </button>
+                    </div>
                   </div>
                 </div>
               );
@@ -700,7 +821,28 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
               )}
             </div>
 
-            <div className="pt-3 border-t border-slate-100 flex items-center justify-end">
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-between gap-2">
+              {canManageFeedback ? (
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => handleOpenEditFeedback(inspectedFeedback)}
+                    className="px-4 py-2 rounded-xl bg-teal-50 hover:bg-teal-100 text-[#095c54] border border-teal-200 text-xs font-black transition inline-flex items-center gap-1.5"
+                  >
+                    <Pencil className="w-3.5 h-3.5" />
+                    <span>Edit Review</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={deletingFeedbackId === inspectedFeedback.id}
+                    onClick={() => handleDeleteFeedback(inspectedFeedback)}
+                    className="px-4 py-2 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-black transition inline-flex items-center gap-1.5 disabled:opacity-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>Delete Review</span>
+                  </button>
+                </div>
+              ) : <div />}
               <button
                 type="button"
                 onClick={() => setInspectedFeedback(null)}
@@ -710,6 +852,124 @@ export const CitizenFeedbackView: React.FC<CitizenFeedbackViewProps> = ({
               </button>
             </div>
           </div>
+        </div>
+      )}
+
+      {/* 4B. Ward Officer Edit Feedback Modal */}
+      {editingFeedback && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4 overflow-y-auto">
+          <form
+            onSubmit={handleSaveEditFeedback}
+            className="bg-white rounded-3xl max-w-md w-full p-6 shadow-2xl border border-slate-200 space-y-4 my-auto"
+          >
+            <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div>
+                <h3 className="text-base font-black text-[#0f2925]">Edit Citizen Feedback</h3>
+                <p className="text-xs text-slate-500">
+                  {editingFeedback.complaint_number} · {editingFeedback.citizen_name}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingFeedback(null)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-600"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="space-y-3">
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Star Rating</label>
+                <div className="flex items-center gap-1.5">
+                  {[1, 2, 3, 4, 5].map(star => (
+                    <button
+                      key={star}
+                      type="button"
+                      onClick={() => {
+                        setEditRating(star);
+                        setEditSatisfactory(star >= 3);
+                      }}
+                      className="p-1.5 rounded-xl hover:bg-amber-50 transition"
+                    >
+                      <Star
+                        className={`w-6 h-6 ${
+                          star <= editRating ? 'text-amber-500 fill-amber-500' : 'text-slate-300'
+                        }`}
+                      />
+                    </button>
+                  ))}
+                  <span className="ml-2 text-xs font-black text-[#0f2925]">{editRating}.0 / 5.0</span>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Satisfaction Status</label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setEditSatisfactory(true)}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 ${
+                      editSatisfactory
+                        ? 'bg-emerald-50 border-emerald-400 text-emerald-800'
+                        : 'bg-white border-slate-200 text-slate-500'
+                    }`}
+                  >
+                    <ThumbsUp className="w-3.5 h-3.5" />
+                    <span>Satisfied</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEditSatisfactory(false)}
+                    className={`py-2 px-3 rounded-xl text-xs font-black border transition flex items-center justify-center gap-1.5 ${
+                      !editSatisfactory
+                        ? 'bg-rose-50 border-rose-400 text-rose-800'
+                        : 'bg-white border-slate-200 text-slate-500'
+                    }`}
+                  >
+                    <ThumbsDown className="w-3.5 h-3.5" />
+                    <span>Needs Attention</span>
+                  </button>
+                </div>
+              </div>
+
+              <div>
+                <label className="block text-xs font-bold text-slate-700 mb-1.5">Feedback Comment</label>
+                <textarea
+                  rows={3}
+                  value={editFeedbackText}
+                  onChange={e => setEditFeedbackText(e.target.value)}
+                  placeholder="Enter updated review notes or comment..."
+                  className="w-full p-3 rounded-xl border border-slate-200 text-xs font-medium focus:outline-none focus:border-[#095c54]"
+                />
+              </div>
+            </div>
+
+            <div className="pt-3 border-t border-slate-100 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEditingFeedback(null)}
+                className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={savingFeedbackEdit}
+                className="px-5 py-2 rounded-xl bg-[#095c54] hover:bg-[#074741] text-white text-xs font-black inline-flex items-center gap-1.5 disabled:opacity-50"
+              >
+                {savingFeedbackEdit ? <RefreshCw className="w-3.5 h-3.5 animate-spin" /> : <Save className="w-3.5 h-3.5" />}
+                <span>{savingFeedbackEdit ? 'Saving...' : 'Save Changes'}</span>
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {actionToast && (
+        <div className="fixed bottom-6 right-6 z-50 bg-[#0f2925] text-white px-4 py-3 rounded-2xl shadow-xl flex items-center gap-2 border border-emerald-400/30 text-xs font-bold">
+          <CheckCircle2 className="w-4 h-4 text-emerald-400" />
+          <span>{actionToast}</span>
         </div>
       )}
 

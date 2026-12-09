@@ -19,7 +19,9 @@ import {
   Eye,
   Megaphone,
   Camera,
-  Building2
+  Building2,
+  Pencil,
+  Trash2
 } from 'lucide-react';
 import confetti from 'canvas-confetti';
 import { api } from '../../services/api.js';
@@ -50,6 +52,50 @@ export const WardCommunityPosts: React.FC = () => {
     'https://images.unsplash.com/photo-1542601906990-b4d3fb778b09?auto=format&fit=crop&w=1200&q=80'
   );
   const [isSubmittingPost, setIsSubmittingPost] = useState<boolean>(false);
+  const [editingPostId, setEditingPostId] = useState<string | null>(null);
+  const [deletingPostId, setDeletingPostId] = useState<string | null>(null);
+
+  const resetPostForm = () => {
+    setEditingPostId(null);
+    setPostTitle('');
+    setPostDescription('');
+    setPostCategory('Cleanliness Drive Update');
+    setAchievementStats('Pavement Sanitized · 380 kg cleared');
+    setSelectedFiles([]);
+    setIsCreateModalOpen(false);
+  };
+
+  const handleStartEditPost = (post: CommunityRecognitionPost) => {
+    setEditingPostId(post.id);
+    setPostTitle(post.title || '');
+    setPostDescription(post.description || '');
+    setPostCategory(post.hero_role || 'Cleanliness Drive Update');
+    setAchievementStats(post.achievement_stats || '');
+    const existingPhotos: string[] = Array.isArray((post as any).after_photos) && (post as any).after_photos.length > 0
+      ? (post as any).after_photos
+      : (post.image_url ? [post.image_url] : []);
+    setSelectedFiles(existingPhotos);
+    setIsCreateModalOpen(true);
+  };
+
+  const handleDeletePost = async (post: CommunityRecognitionPost) => {
+    if (!window.confirm(`Delete "${post.title}" permanently from public & community feeds?`)) {
+      return;
+    }
+    setDeletingPostId(post.id);
+    try {
+      const res = await api.deleteRecognitionPost(post.id);
+      if (res.success) {
+        setPosts(prev => prev.filter(p => p.id !== post.id));
+        showToast('Post deleted permanently');
+      }
+    } catch (err: any) {
+      console.error('Delete post failed:', err);
+      showToast(err?.message || 'Failed to delete post');
+    } finally {
+      setDeletingPostId(null);
+    }
+  };
 
   const handlePhotoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const files = e.target.files;
@@ -153,7 +199,7 @@ export const WardCommunityPosts: React.FC = () => {
     }
   };
 
-  // Submit Official Post
+  // Submit Official Post (Create or Edit)
   const handleCreateOfficialPost = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!postTitle || !postDescription) {
@@ -163,6 +209,25 @@ export const WardCommunityPosts: React.FC = () => {
     setIsSubmittingPost(true);
     try {
       const primaryPhoto = selectedFiles.length > 0 ? selectedFiles[0] : postImageUrl;
+
+      if (editingPostId) {
+        const res = await api.updateRecognitionPost(editingPostId, {
+          title: postTitle,
+          description: postDescription,
+          hero_role: postCategory,
+          achievement_stats: achievementStats,
+          image_url: primaryPhoto,
+          after_image_url: selectedFiles.length > 1 ? selectedFiles[1] : primaryPhoto,
+          after_photos: selectedFiles
+        });
+        if (res.data) {
+          setPosts(prev => prev.map(p => (p.id === editingPostId ? { ...p, ...res.data } : p)));
+          resetPostForm();
+          showToast('Post updated successfully');
+        }
+        return;
+      }
+
       const res = await api.createRecognitionPost({
         hero_name: 'Ward 3 Sanitation Team',
         hero_role: postCategory,
@@ -179,10 +244,7 @@ export const WardCommunityPosts: React.FC = () => {
 
       if (res.data) {
         setPosts([res.data, ...posts]);
-        setIsCreateModalOpen(false);
-        setPostTitle('');
-        setPostDescription('');
-        setSelectedFiles([]);
+        resetPostForm();
         confetti({
           particleCount: 50,
           spread: 70,
@@ -191,8 +253,8 @@ export const WardCommunityPosts: React.FC = () => {
         showToast('Official post published successfully across Citizen and Community feeds');
       }
     } catch (err) {
-      console.error('Create post failed:', err);
-      showToast('Failed to publish post');
+      console.error('Save post failed:', err);
+      showToast(editingPostId ? 'Failed to update post' : 'Failed to publish post');
     } finally {
       setIsSubmittingPost(false);
     }
@@ -228,7 +290,10 @@ export const WardCommunityPosts: React.FC = () => {
             <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin text-[#095c54]' : ''}`} />
           </button>
           <button
-            onClick={() => setIsCreateModalOpen(true)}
+            onClick={() => {
+              resetPostForm();
+              setIsCreateModalOpen(true);
+            }}
             className="px-4 py-2 rounded-xl bg-[#095c54] text-white text-xs font-extrabold hover:bg-emerald-800 transition flex items-center gap-1.5 shadow-xs"
           >
             <Plus className="w-4 h-4" />
@@ -366,6 +431,33 @@ export const WardCommunityPosts: React.FC = () => {
                         </span>
                       </p>
                     </div>
+                  </div>
+
+                  {/* Ward Officer Edit / Delete Post Controls */}
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditPost(post)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-slate-50 hover:bg-teal-50 text-slate-700 hover:text-[#095c54] border border-slate-200 hover:border-teal-200 text-[11px] font-bold transition"
+                      title="Edit post"
+                    >
+                      <Pencil className="w-3.5 h-3.5" />
+                      <span className="hidden sm:inline">Edit</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={deletingPostId === post.id}
+                      onClick={() => handleDeletePost(post)}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition disabled:opacity-50"
+                      title="Delete post"
+                    >
+                      {deletingPostId === post.id ? (
+                        <RefreshCw className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="w-3.5 h-3.5" />
+                      )}
+                      <span className="hidden sm:inline">Delete</span>
+                    </button>
                   </div>
                 </div>
 
@@ -677,12 +769,12 @@ export const WardCommunityPosts: React.FC = () => {
               <div className="flex items-center gap-2">
                 <Megaphone className="w-5 h-5 text-[#095c54]" />
                 <h3 className="text-base font-extrabold text-[#0f2925]">
-                  Add Post
+                  {editingPostId ? 'Edit Post' : 'Add Post'}
                 </h3>
               </div>
               <button
                 type="button"
-                onClick={() => setIsCreateModalOpen(false)}
+                onClick={resetPostForm}
                 className="w-8 h-8 rounded-lg hover:bg-slate-100 flex items-center justify-center text-slate-500"
               >
                 <X className="w-4 h-4" />
@@ -800,7 +892,7 @@ export const WardCommunityPosts: React.FC = () => {
             <div className="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
               <button
                 type="button"
-                onClick={() => setIsCreateModalOpen(false)}
+                onClick={resetPostForm}
                 className="px-4 py-2 rounded-xl bg-slate-100 text-slate-700 text-xs font-bold"
               >
                 Cancel
@@ -810,7 +902,13 @@ export const WardCommunityPosts: React.FC = () => {
                 disabled={isSubmittingPost}
                 className="px-5 py-2 rounded-xl bg-[#095c54] text-white text-xs font-extrabold hover:bg-emerald-800 transition shadow-xs"
               >
-                {isSubmittingPost ? 'Publishing...' : 'Add Post to Public Feeds'}
+                {isSubmittingPost
+                  ? editingPostId
+                    ? 'Saving...'
+                    : 'Publishing...'
+                  : editingPostId
+                  ? 'Save Post Changes'
+                  : 'Add Post to Public Feeds'}
               </button>
             </div>
           </form>

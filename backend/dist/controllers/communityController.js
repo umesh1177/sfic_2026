@@ -270,5 +270,63 @@ class CommunityController {
             res.status(500).json({ success: false, error: err.message });
         }
     }
+    /**
+     * PUT /api/community/recognition-posts/:id
+     */
+    static async updateRecognitionPost(req, res) {
+        try {
+            if (req.user && !['ward_officer', 'nmc_admin', 'super_admin'].includes(req.user.role)) {
+                res.status(403).json({ success: false, error: 'Only Ward Officers or Admins can edit recognition posts.' });
+                return;
+            }
+            const { id } = req.params;
+            const { title, description, hero_role, badge_title, achievement_stats, image_url, before_image_url, after_image_url, after_photos, before_photos } = req.body;
+            if (!title?.trim() || !description?.trim()) {
+                res.status(400).json({ success: false, error: 'Post title and description are required.' });
+                return;
+            }
+            const updated = await dbRepository_js_1.DbRepository.updateRecognitionPost(id, {
+                title: title.trim(),
+                description: description.trim(),
+                hero_role: hero_role?.trim(),
+                badge_title: badge_title?.trim(),
+                achievement_stats: achievement_stats?.trim(),
+                image_url,
+                before_image_url,
+                after_image_url,
+                after_photos,
+                before_photos
+            });
+            if (!updated) {
+                res.status(404).json({ success: false, error: 'Post not found.' });
+                return;
+            }
+            res.status(200).json({ success: true, data: updated, message: 'Post updated successfully.' });
+        }
+        catch (err) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
+    /**
+     * DELETE /api/community/recognition-posts/:id
+     */
+    static async deleteRecognitionPost(req, res) {
+        try {
+            if (req.user && !['ward_officer', 'nmc_admin', 'super_admin'].includes(req.user.role)) {
+                res.status(403).json({ success: false, error: 'Only Ward Officers or Admins can delete recognition posts.' });
+                return;
+            }
+            const { id } = req.params;
+            const ok = await dbRepository_js_1.DbRepository.deleteRecognitionPost(id);
+            if (!ok) {
+                res.status(404).json({ success: false, error: 'Post not found.' });
+                return;
+            }
+            res.status(200).json({ success: true, message: 'Post deleted permanently.' });
+        }
+        catch (err) {
+            res.status(500).json({ success: false, error: err.message });
+        }
+    }
 }
 exports.CommunityController = CommunityController;

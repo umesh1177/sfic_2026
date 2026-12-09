@@ -389,6 +389,7 @@ export const WardOfficerDashboard: React.FC<WardOfficerDashboardProps> = ({
             <CitizenFeedbackView
               wardNumber={userWardNum}
               lang={lang}
+              canManageFeedback={true}
               onNavigateComplaint={handleNavigateToCatalogue}
             />
           )}
