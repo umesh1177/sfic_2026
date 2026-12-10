@@ -416,11 +416,11 @@ export class WorkerController {
         gps_accuracy
       } = req.body;
 
-      const photoList: string[] = Array.isArray(photos) && photos.length > 0
-        ? photos
-        : (photo_url ? [photo_url] : []);
+      const rawPhotos: string[] = Array.isArray(photos) && photos.length > 0
+        ? photos.filter((p: any) => typeof p === 'string' && p.trim().length > 0)
+        : (typeof photo_url === 'string' && photo_url.trim().length > 0 ? [photo_url] : []);
 
-      if (!stage || photoList.length === 0) {
+      if (!stage || rawPhotos.length === 0) {
         res.status(400).json({
           success: false,
           error: 'stage (before|during|after) and at least one photo (photos array or photo_url) are required'
@@ -428,8 +428,9 @@ export class WorkerController {
         return;
       }
 
-      // Check if assignment was reassigned to another squad
-      const assignment = (store.workAssignments || []).find(wa => wa.id === id);
+      // Check if assignment was reassigned to another squad (in-memory or DB)
+      const assignment = (store.workAssignments || []).find(wa => wa.id === id)
+        || await DbRepository.getAssignmentById(id).catch(() => null);
       if (assignment && (assignment.status === 'reassigned' || assignment.status === 'cancelled')) {
         res.status(403).json({
           success: false,
@@ -439,27 +440,31 @@ export class WorkerController {
       }
 
       const normalizedStage = String(stage).toLowerCase() as 'before' | 'during' | 'after';
-      const primaryPhoto = photoList[0];
+      const primaryPhoto = rawPhotos[0];
+      const parsedLat = latitude !== undefined && latitude !== null && Number.isFinite(Number(latitude)) ? Number(latitude) : undefined;
+      const parsedLon = longitude !== undefined && longitude !== null && Number.isFinite(Number(longitude)) ? Number(longitude) : undefined;
+      const parsedAcc = gps_accuracy !== undefined && gps_accuracy !== null && Number.isFinite(Number(gps_accuracy)) ? Number(gps_accuracy) : undefined;
+
       const evidence = await DbRepository.addWorkEvidence(
         id,
         workerId,
         normalizedStage,
         primaryPhoto,
-        description || `${normalizedStage.toUpperCase()} photographic verification evidence`,
-        latitude ? parseFloat(latitude) : undefined,
-        longitude ? parseFloat(longitude) : undefined,
-        gps_accuracy ? parseFloat(gps_accuracy) : undefined,
-        photoList
+        String(description || `${normalizedStage.toUpperCase()} photographic verification evidence`),
+        parsedLat,
+        parsedLon,
+        parsedAcc,
+        rawPhotos
       );
 
       if (evidence) {
-        evidence.photos = photoList;
+        evidence.photos = rawPhotos;
         recordEvidenceForAssignment(id, evidence);
-        const assignment = (store.workAssignments || []).find(wa => wa.id === id);
-        if (assignment) {
-          if (normalizedStage === 'before') assignment.has_before_evidence = true;
-          if (normalizedStage === 'after') assignment.has_after_evidence = true;
-          if (assignment.status === 'assigned') assignment.status = 'in_progress';
+        const memAssignment = (store.workAssignments || []).find(wa => wa.id === id);
+        if (memAssignment) {
+          if (normalizedStage === 'before') memAssignment.has_before_evidence = true;
+          if (normalizedStage === 'after') memAssignment.has_after_evidence = true;
+          if (memAssignment.status === 'assigned') memAssignment.status = 'in_progress';
         }
 
         if (normalizedStage === 'after') {

@@ -42,8 +42,8 @@ app.use((0, cors_1.default)({
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     allowedHeaders: ['Content-Type', 'Authorization', 'x-idempotency-key']
 }));
-app.use(express_1.default.json({ limit: '15mb' }));
-app.use(express_1.default.urlencoded({ extended: true, limit: '15mb' }));
+app.use(express_1.default.json({ limit: '50mb' }));
+app.use(express_1.default.urlencoded({ extended: true, limit: '50mb' }));
 // Global Rate Limiter (Relaxed for dev/testing to prevent 429 lockout)
 const apiLimiter = (0, express_rate_limit_1.default)({
     windowMs: 15 * 60 * 1000, // 15 minutes
@@ -93,9 +93,19 @@ app.use((_req, res) => {
 // Global Error Handler
 app.use((err, _req, res, _next) => {
     console.error('[UNHANDLED SERVER ERROR]:', err);
-    res.status(500).json({
+    if (err?.type === 'entity.too.large' || err?.status === 413 || err?.statusCode === 413) {
+        res.status(413).json({
+            success: false,
+            error: 'Uploaded photos exceed the maximum server payload limit (50MB). Please upload fewer or smaller photos.'
+        });
+        return;
+    }
+    const statusCode = Number(err?.status || err?.statusCode) || 500;
+    res.status(statusCode).json({
         success: false,
-        error: process.env.NODE_ENV === 'production' ? 'Internal municipal server error' : err.message
+        error: statusCode >= 500 && process.env.NODE_ENV === 'production'
+            ? 'Internal municipal server error'
+            : (err?.message || 'Unexpected server error')
     });
 });
 const server = node_http_1.default.createServer(app);

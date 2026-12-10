@@ -720,15 +720,72 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
     setShowLiveCameraModal(false);
   };
 
+  const compressImageDataUrl = (rawDataUrl: string, maxDimension = 1280, quality = 0.8): Promise<string> => {
+    return new Promise(resolve => {
+      try {
+        const img = new Image();
+        img.onload = () => {
+          try {
+            let { width, height } = img;
+            if (!width || !height) {
+              resolve(rawDataUrl);
+              return;
+            }
+            if (width > maxDimension || height > maxDimension) {
+              if (width >= height) {
+                height = Math.round((height * maxDimension) / width);
+                width = maxDimension;
+              } else {
+                width = Math.round((width * maxDimension) / height);
+                height = maxDimension;
+              }
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) {
+              resolve(rawDataUrl);
+              return;
+            }
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/jpeg', quality);
+            resolve(compressed && compressed.length < rawDataUrl.length ? compressed : rawDataUrl);
+          } catch {
+            resolve(rawDataUrl);
+          }
+        };
+        img.onerror = () => resolve(rawDataUrl);
+        img.src = rawDataUrl;
+      } catch {
+        resolve(rawDataUrl);
+      }
+    });
+  };
+
   const captureLiveSnapshot = () => {
     if (!videoRef.current) return;
+    const vw = videoRef.current.videoWidth || 640;
+    const vh = videoRef.current.videoHeight || 480;
+    const maxDim = 1280;
+    let cw = vw;
+    let ch = vh;
+    if (cw > maxDim || ch > maxDim) {
+      if (cw >= ch) {
+        ch = Math.round((ch * maxDim) / cw);
+        cw = maxDim;
+      } else {
+        cw = Math.round((cw * maxDim) / ch);
+        ch = maxDim;
+      }
+    }
     const canvas = document.createElement('canvas');
-    canvas.width = videoRef.current.videoWidth || 640;
-    canvas.height = videoRef.current.videoHeight || 480;
+    canvas.width = cw;
+    canvas.height = ch;
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.drawImage(videoRef.current, 0, 0, canvas.width, canvas.height);
-      const b64 = canvas.toDataURL('image/jpeg', 0.85);
+      ctx.drawImage(videoRef.current, 0, 0, cw, ch);
+      const b64 = canvas.toDataURL('image/jpeg', 0.8);
       setEvidencePreviews(prev => [...prev, b64]);
       closeLiveCamera();
     }
@@ -740,9 +797,10 @@ export const AssignWorkView: React.FC<AssignWorkViewProps> = ({
     const fileList = Array.from(files);
     fileList.forEach(file => {
       const reader = new FileReader();
-      reader.onload = () => {
-        const b64 = reader.result as string;
-        setEvidencePreviews(prev => [...prev, b64]);
+      reader.onload = async () => {
+        const rawB64 = reader.result as string;
+        const optimizedB64 = await compressImageDataUrl(rawB64, 1280, 0.8);
+        setEvidencePreviews(prev => [...prev, optimizedB64]);
       };
       reader.readAsDataURL(file);
     });

@@ -978,6 +978,7 @@ class ApiService {
   async uploadWorkEvidence(assignmentId: string, data: {
     stage: 'before' | 'during' | 'after';
     photo_url: string;
+    photos?: string[];
     description?: string;
     latitude?: number;
     longitude?: number;
